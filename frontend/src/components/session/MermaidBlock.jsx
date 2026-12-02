@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { appliedScheme, cssTokens } from '../../lib/cssTokens'
 import { subscribeTheme } from '../../lib/theme'
 
-let mermaidModule = null // shared import promise
+let mermaidModule = null
+let nextRender = Promise.resolve()
 
 const FALLBACK = {
   surface: '#FFFFFF', ink: '#16181A', accent: '#1647FF', muted: '#8A8F98', 'surface-2': '#F3F2EF', bg: '#F4F5F6',
@@ -26,11 +27,19 @@ function themeVariables() {
   }
 }
 
-async function renderMermaid(id, code) {
-  mermaidModule ??= import('mermaid').then(m => m.default)
-  const mermaid = await mermaidModule
-  mermaid.initialize({ startOnLoad: false, theme: 'base', themeVariables: themeVariables() })
-  return mermaid.render(id, code)
+function renderMermaid(id, code, isCurrent) {
+  // Initialization changes Mermaid's global config. Keep it paired with the
+  // corresponding render and skip outdated requests from rapid palette edits.
+  const result = nextRender.then(async () => {
+    if (!isCurrent()) return
+    mermaidModule ??= import('mermaid').then(m => m.default)
+    const mermaid = await mermaidModule
+    if (!isCurrent()) return
+    mermaid.initialize({ startOnLoad: false, theme: 'base', themeVariables: themeVariables() })
+    return mermaid.render(id, code)
+  })
+  nextRender = result.catch(() => {})
+  return result
 }
 
 let renderCounter = 0
@@ -49,9 +58,9 @@ export default function MermaidBlock({ code }) {
     const id = `mermaid-${++renderCounter}`
     ;(async () => {
       try {
-        const { svg: rendered } = await renderMermaid(id, code)
-        if (!cancelled) {
-          setSvg(rendered)
+        const result = await renderMermaid(id, code, () => !cancelled)
+        if (result && !cancelled) {
+          setSvg(result.svg)
           setError(null)
         }
       } catch (e) {

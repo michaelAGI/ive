@@ -51,6 +51,7 @@ export default function LivePreview({ url: initialUrl, taskId: initialTaskId, on
   const [pipOpen, setPipOpen] = useState(false)
   const pipWindowRef = useRef(null)
   const pipThemeOffRef = useRef(null)
+  const pipRequestRef = useRef(null)
   const [notesOpen, setNotesOpen] = useState(false)
   const [taskTitle, setTaskTitle] = useState('')
   const [savingTask, setSavingTask] = useState(false)
@@ -701,6 +702,7 @@ export default function LivePreview({ url: initialUrl, taskId: initialTaskId, on
   // clickable Record / Screenshot buttons without refocusing Chrome.
   // Chromium-only; falls back to an error toast on unsupported browsers.
   const closePipController = useCallback(() => {
+    pipRequestRef.current = null
     const w = pipWindowRef.current
     pipThemeOffRef.current?.()
     pipThemeOffRef.current = null
@@ -710,14 +712,20 @@ export default function LivePreview({ url: initialUrl, taskId: initialTaskId, on
   }, [])
 
   const openPipController = useCallback(async () => {
-    if (pipWindowRef.current) return
+    if (pipWindowRef.current || pipRequestRef.current) return
     if (!('documentPictureInPicture' in window)) {
       setError('Picture-in-Picture not supported — use Chrome or Edge')
       setTimeout(() => setError(null), 4000)
       return
     }
+    const request = Symbol()
+    pipRequestRef.current = request
     try {
       const pip = await window.documentPictureInPicture.requestWindow({ width: 260, height: 88 })
+      if (request !== pipRequestRef.current) {
+        if (!pipRequestRef.current && !pipWindowRef.current) pip.close()
+        return
+      }
       pipWindowRef.current = pip
       setPipOpen(true)
 
@@ -748,16 +756,20 @@ export default function LivePreview({ url: initialUrl, taskId: initialTaskId, on
       shotBtn.addEventListener('click', () => { handleCapture() })
 
       pip.addEventListener('pagehide', () => {
+        if (pipWindowRef.current !== pip) return
+        pipRequestRef.current = null
         pipThemeOffRef.current?.()
         pipThemeOffRef.current = null
         pipWindowRef.current = null
         setPipOpen(false)
       })
     } catch (e) {
+      if (request !== pipRequestRef.current) return
+      closePipController()
       setError(`Floating controls failed: ${e.message}`)
       setTimeout(() => setError(null), 4000)
     }
-  }, [startRecording, stopRecording, handleCapture])
+  }, [startRecording, stopRecording, handleCapture, closePipController])
 
   // Reflect recording state in the PiP button so the user can see it from
   // whichever app they're working in.
@@ -774,7 +786,7 @@ export default function LivePreview({ url: initialUrl, taskId: initialTaskId, on
   // Close PiP when leaving Desktop mode — Browser mode has the canvas in
   // focus already and doesn't need the floating helper.
   useEffect(() => {
-    if (previewSource !== 'screen' && pipWindowRef.current) closePipController()
+    if (previewSource !== 'screen') closePipController()
   }, [previewSource, closePipController])
 
   useEffect(() => () => closePipController(), [closePipController])

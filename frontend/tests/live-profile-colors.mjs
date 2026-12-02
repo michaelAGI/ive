@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict'
 import { createServer as freePort } from 'node:net'
 import { fileURLToPath } from 'node:url'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
 
@@ -50,6 +52,13 @@ try {
   await page.getByLabel(`Pen color ${CHOSEN_PEN}`).click()
   await drag(220)
 
+  await page.waitForFunction(() => window.iveHarness.saved().elements.length === 4)
+  const stored = await page.evaluate(() => JSON.parse(JSON.stringify(window.iveHarness.saved())))
+  assert.equal(stored.elements[1].color, APP_PEN)
+  assert.ok(stored.elements[2].color == null)
+  assert.equal(stored.elements[3].color, CHOSEN_PEN)
+  await page.evaluate(() => window.iveHarness.reopenBoard())
+
   // Buttons animate their background, Mermaid renders asynchronously. Read
   // again until everything has settled on the new palette.
   async function expectColors(label, expected = {}) {
@@ -89,7 +98,7 @@ try {
           scheme: getComputedStyle(frame.documentElement).colorScheme,
         },
         mermaid: { fill: getComputedStyle(node).fill, stroke: getComputedStyle(node).stroke },
-        board: { bg: pixel(250, 270), defaultPen: pixel(210, 150), chosenPen: pixel(210, 220), saved: pixel(20, 40) },
+        board: { bg: pixel(250, 270), defaultPen: pixel(210, 150), chosenPen: pixel(210, 220), saved: pixel(20, 40), gray: pixel(210, 90), grayEdge: pixel(210, 86) },
       }
       probe.remove()
       return result
@@ -104,14 +113,26 @@ try {
     assert.ok(near(actual.board.defaultPen, penColor), `${label}: default pen ${actual.board.defaultPen}, expected ${penColor}`)
     assert.ok(near(actual.board.chosenPen, CHOSEN_PEN), `${label}: chosen pen ${actual.board.chosenPen}`)
     assert.ok(near(actual.board.saved, SAVED_RECT), `${label}: saved drawing ${actual.board.saved}`)
+    assert.ok(near(actual.board.gray, APP_PEN), label + ': fixed legacy gray')
+    const outline = label.includes('Novel') ? penColor : boardBg
+    assert.ok(near(actual.board.grayEdge, outline), label + ': gray outline ' + actual.board.grayEdge)
+    assert.deepEqual(await page.evaluate(() => window.iveHarness.saved()), stored)
     console.log(`ok ${engine} ${label}: board ${actual.board.bg}, pen ${actual.board.defaultPen}, accent ${actual.mermaid.stroke}`)
   }
 
   await expectColors('Clear Dark')
+  if (process.env.IVE_SHOT_DIR) {
+    await mkdir(process.env.IVE_SHOT_DIR, { recursive: true })
+    await page.screenshot({ path: join(process.env.IVE_SHOT_DIR, engine + '-board-clear-dark.png') })
+  }
   await page.evaluate(() => window.iveHarness.profile('Pro'))
   await expectColors('Clear Dark → Pro (dark to dark)')
   await page.evaluate(() => window.iveHarness.profile('Novel'))
   await expectColors('Pro → Novel')
+  if (process.env.IVE_SHOT_DIR) {
+    await mkdir(process.env.IVE_SHOT_DIR, { recursive: true })
+    await page.screenshot({ path: join(process.env.IVE_SHOT_DIR, engine + '-board-novel.png') })
+  }
   await page.evaluate(() => { window.iveHarness.customFrom('Novel'); window.iveHarness.setColor('blue', '#b0306a') })
   await expectColors('Novel with own accent #b0306a')
   await page.evaluate(() => window.iveHarness.profile('app'))

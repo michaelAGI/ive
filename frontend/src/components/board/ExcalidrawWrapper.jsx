@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect } from 'react'
 import { Pen, Square, Circle, MousePointer, Undo2, Trash2 } from 'lucide-react'
 import { IconButton } from '../ui'
+import { contrastRatio } from '../../lib/terminalChrome'
 import { cssTokens } from '../../lib/cssTokens'
 import { subscribeTheme } from '../../lib/theme'
 
@@ -14,10 +15,11 @@ const TOOLS = [
 // null = the default pen: drawn without a stored color, it follows the
 // current surface (light on dark, dark on light). The others are explicit
 // choices and keep their color in saved drawings.
-const COLORS = [null, '#6366f1', '#22c55e', '#ef4444', '#eab308', '#06b6d4', '#a855f7', '#f97316']
+const FIXED_GRAY = '#e4e4e7'
+const COLORS = [null, FIXED_GRAY, '#6366f1', '#22c55e', '#ef4444', '#eab308', '#06b6d4', '#a855f7', '#f97316']
 
 // Without a terminal profile the sketch surface stays dark, as before.
-const DARK_SURFACE = { bg: '#0B0D14', grid: '#1C2030', label: '#6F7890', ink: '#e4e4e7', note: '#eab308' }
+const DARK_SURFACE = { bg: '#0B0D14', grid: '#1C2030', label: '#6F7890', ink: FIXED_GRAY, note: '#eab308', grayOutline: null }
 
 // With a terminal profile it uses that profile like the terminal canvas does.
 // Canvas 2D cannot resolve CSS variables, so the values are read here.
@@ -25,11 +27,57 @@ function readSurface() {
   if (!document.documentElement.dataset.terminalProfile) return DARK_SURFACE
   const t = cssTokens({ bg: DARK_SURFACE.bg, 'line-subtle': DARK_SURFACE.grid, muted: DARK_SURFACE.label,
     ink: DARK_SURFACE.ink, warning: DARK_SURFACE.note })
-  return { bg: t.bg, grid: t['line-subtle'], label: t.muted, ink: t.ink, note: t.warning }
+  // Old boards stored the same gray for the default and the explicit swatch.
+  // Keep the pigment and add a display-only edge when it blends into the board.
+  return { bg: t.bg, grid: t['line-subtle'], label: t.muted, ink: t.ink, note: t.warning,
+    grayOutline: contrastRatio(FIXED_GRAY, t.bg) < 4.5 ? t.ink : null }
 }
 
 // Elements without a stored color: the default pen and voice notes.
 const elementColor = (el, surface) => el.color || (el.tone === 'note' ? surface.note : surface.ink)
+
+function renderElement(ctx, el, surface, zoom) {
+  if (el.type === 'image') {
+    if (el._img) ctx.drawImage(el._img, el.x, el.y, el.w, el.h)
+    return
+  }
+  const pigment = elementColor(el, surface)
+  const outline = surface.grayOutline && el.color?.toLowerCase() === FIXED_GRAY
+  const edge = 2 / zoom
+  ctx.lineCap = ctx.lineJoin = 'round'
+  if (el.type === 'text') {
+    ctx.font = `${el.fontSize || 14}px "SF Mono", monospace`
+    if (outline) {
+      ctx.strokeStyle = surface.grayOutline
+      ctx.lineWidth = edge
+      ctx.strokeText(el.text, el.x, el.y)
+    }
+    ctx.fillStyle = pigment
+    ctx.fillText(el.text, el.x, el.y)
+    return
+  }
+
+  ctx.beginPath()
+  if (el.type === 'path' && el.points?.length > 1) {
+    ctx.moveTo(el.points[0].x, el.points[0].y)
+    for (let i = 1; i < el.points.length; i++) ctx.lineTo(el.points[i].x, el.points[i].y)
+  } else if (el.type === 'rect') {
+    ctx.rect(el.x, el.y, el.w, el.h)
+  } else if (el.type === 'circle') {
+    ctx.ellipse(el.x + el.w / 2, el.y + el.h / 2, Math.abs(el.w) / 2, Math.abs(el.h) / 2, 0, 0, Math.PI * 2)
+  } else {
+    return
+  }
+  const width = el.strokeWidth || 2
+  if (outline) {
+    ctx.strokeStyle = surface.grayOutline
+    ctx.lineWidth = width + edge
+    ctx.stroke()
+  }
+  ctx.strokeStyle = pigment
+  ctx.lineWidth = width
+  ctx.stroke()
+}
 
 /** Extract all text notes from diagram elements */
 export function extractDiagramNotes(diagramData) {
@@ -143,26 +191,16 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
     for (let x = startX; x < endX; x += gs) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, endY); ctx.stroke() }
     for (let y = startY; y < endY; y += gs) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(endX, y); ctx.stroke() }
 
-    // Elements
-    for (const el of elementsRef.current) renderElement(ctx, el, colors)
+    for (const el of elementsRef.current) renderElement(ctx, el, colors, zoomRef.current)
 
-    // Current stroke
+    // Preview uses the same pigments and outlines as the saved element.
     const path = pathRef.current
-    if (drawingRef.current && path.length > 1 && tool === 'pen') {
-      ctx.strokeStyle = color || colors.ink; ctx.lineWidth = strokeWidth; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
-      ctx.beginPath(); ctx.moveTo(path[0].x, path[0].y)
-      for (let i = 1; i < path.length; i++) ctx.lineTo(path[i].x, path[i].y)
-      ctx.stroke()
-    }
-    if (drawingRef.current && startRef.current && path.length > 0 && (tool === 'rect' || tool === 'circle')) {
-      const s = startRef.current, e = path[path.length - 1]
-      ctx.strokeStyle = color || colors.ink; ctx.lineWidth = strokeWidth
-      if (tool === 'rect') ctx.strokeRect(s.x, s.y, e.x - s.x, e.y - s.y)
-      if (tool === 'circle') {
-        ctx.beginPath()
-        ctx.ellipse(s.x + (e.x - s.x) / 2, s.y + (e.y - s.y) / 2, Math.abs(e.x - s.x) / 2, Math.abs(e.y - s.y) / 2, 0, 0, Math.PI * 2)
-        ctx.stroke()
-      }
+    if (drawingRef.current && path.length) {
+      const start = startRef.current
+      const end = path[path.length - 1]
+      const element = tool === 'pen' ? { type: 'path', points: path, color, strokeWidth }
+        : { type: tool, x: start.x, y: start.y, w: end.x - start.x, h: end.y - start.y, color, strokeWidth }
+      renderElement(ctx, element, colors, zoomRef.current)
     }
 
     ctx.restore()
@@ -171,27 +209,6 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
     ctx.fillStyle = colors.label
     ctx.font = '10px monospace'
     ctx.fillText(`${Math.round(zoomRef.current * 100)}%`, 8, h - 8)
-  }
-
-  const renderElement = (ctx, el, colors) => {
-    ctx.strokeStyle = ctx.fillStyle = elementColor(el, colors)
-    ctx.lineWidth = el.strokeWidth || 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
-    if (el.type === 'path' && el.points?.length > 1) {
-      ctx.beginPath(); ctx.moveTo(el.points[0].x, el.points[0].y)
-      for (let i = 1; i < el.points.length; i++) ctx.lineTo(el.points[i].x, el.points[i].y)
-      ctx.stroke()
-    } else if (el.type === 'rect') {
-      ctx.strokeRect(el.x, el.y, el.w, el.h)
-    } else if (el.type === 'circle') {
-      ctx.beginPath()
-      ctx.ellipse(el.x + el.w / 2, el.y + el.h / 2, Math.abs(el.w) / 2, Math.abs(el.h) / 2, 0, 0, Math.PI * 2)
-      ctx.stroke()
-    } else if (el.type === 'text') {
-      ctx.font = `${el.fontSize || 14}px "SF Mono", monospace`
-      ctx.fillText(el.text, el.x, el.y)
-    } else if (el.type === 'image' && el._img) {
-      ctx.drawImage(el._img, el.x, el.y, el.w, el.h)
-    }
   }
 
   const hitTest = (pos) => {

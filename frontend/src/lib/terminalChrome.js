@@ -19,6 +19,12 @@ function luminance(color) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+export function contrastRatio(first, second) {
+  const a = luminance(first)
+  const b = luminance(second)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
 export function schemeForBackground(color) {
   // At this luminance pure black and white have equal contrast.
   return luminance(color) < Math.sqrt(0.0525) - 0.05 ? 'dark' : 'light'
@@ -77,9 +83,6 @@ export function terminalChrome(colors) {
 export function terminalSearchColors(colors) {
   const { bg, ink, accent, 'on-accent': activeInk } = terminalChrome(colors)
   const match = mix(bg, accent, 0.40)
-  const a = luminance(match)
-  const b = luminance(ink)
-  const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
-  const matchInk = contrast >= 4.5 ? ink : (schemeForBackground(match) === 'dark' ? WHITE : BLACK)
+  const matchInk = contrastRatio(match, ink) >= 4.5 ? ink : (schemeForBackground(match) === 'dark' ? WHITE : BLACK)
   return { match, matchInk, active: accent, activeInk }
 }
