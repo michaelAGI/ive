@@ -202,8 +202,6 @@ html[data-terminal-profile] {
   --x-waiting-soft: color-mix(in srgb, var(--x-warning) 12%, var(--x-bg));
   --x-done-soft: color-mix(in srgb, var(--x-good) 12%, var(--x-bg));
   --x-failed-soft: color-mix(in srgb, var(--x-danger) 12%, var(--x-bg));
-  --x-diff-add: var(--x-done-soft);
-  --x-diff-del: var(--x-failed-soft);
   --x-tooltip-bg: var(--x-ink);
   --x-tooltip-ink: var(--x-bg);
   --x-scrollbar-hover: var(--x-muted);
@@ -247,6 +245,14 @@ html[data-terminal-profile] {
    The text and the outline still identify each kind of token. */
 html[data-terminal-profile] .ive-token-chip { background-color: var(--x-surface); }
 html[data-terminal-profile] .ive-token-chip-preview { opacity: 1; }
+
+html[data-terminal-profile] [data-diff-row-tone="add"] { background-color: var(--x-diff-add); --ive-diff-marker: var(--x-good); }
+html[data-terminal-profile] [data-diff-row-tone="remove"] { background-color: var(--x-diff-del); --ive-diff-marker: var(--x-danger); }
+html[data-terminal-profile] .ive-diff-comment,
+html[data-terminal-profile] [data-diff-row-tone="selected"] { background-color: var(--x-diff-selected); --ive-diff-marker: var(--x-accent); }
+html[data-terminal-profile] [data-diff-row-tone]:not([data-diff-row-tone="selected"]):hover { background-color: var(--x-hover); }
+html[data-terminal-profile] [data-diff-row-tone] > :first-child { background-color: transparent; color: var(--ive-diff-marker, var(--x-muted)); }
+html[data-terminal-profile] [data-diff-row-tone] > .whitespace-pre-wrap { color: var(--x-ink); }
 
 @theme {
   --font-display: "Inter", system-ui, -apple-system, sans-serif;

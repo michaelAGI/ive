@@ -45,6 +45,16 @@ export function terminalChrome(colors) {
     return pole
   }
 
+  // Blend diff rows only as far as the surfaces used for the text contrast check.
+  function diffTint(hue, strength) {
+    for (let percent = strength; percent > 0; percent--) {
+      const tinted = mix(surface, hue, percent / 100)
+      const value = luminance(tinted)
+      if (dark ? value <= backdrop : value >= backdrop) return tinted
+    }
+    return surface
+  }
+
   const ink = readable(colors.foreground)
   const accent = readable(colors.blue)
   const onAccent = schemeForBackground(accent) === 'dark' ? WHITE : BLACK
@@ -52,6 +62,8 @@ export function terminalChrome(colors) {
     bg, surface, 'surface-2': raised, ink,
     muted: readable(mix(bg, ink, 0.66)), faint: readable(mix(bg, ink, 0.5)),
     line: mix(bg, ink, 0.14), 'line-subtle': mix(bg, ink, 0.09), 'line-strong': mix(bg, ink, 0.26),
+    'diff-add': diffTint(colors.green, 8), 'diff-del': diffTint(colors.red, 8),
+    'diff-selected': diffTint(accent, 15),
     hover: raised, accent, 'on-accent': onAccent,
     tint: mix(bg, colors.selectionBackground, 0.32), 'tint-line': mix(bg, accent, 0.42),
     orange: readable(mix(colors.yellow, colors.red, 0.5)),

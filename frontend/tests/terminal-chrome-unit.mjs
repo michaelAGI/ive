@@ -20,7 +20,7 @@ test('text, links, status and buttons stay readable on each profile and on low-c
   for (const colors of profiles) {
     const t = terminalChrome(colors)
     assert.equal(t.bg, colors.background)
-    for (const surface of [t.bg, t.surface, t['surface-2']]) {
+    for (const surface of [t.bg, t.surface, t['surface-2'], t['diff-add'], t['diff-del'], t['diff-selected']]) {
       for (const key of ['ink', 'muted', 'faint', 'accent', 'good', 'warning', 'danger', 'cyan', 'magenta', 'orange']) {
         assert.ok(contrast(surface, t[key]) >= 4.5, key + ' on ' + surface)
       }

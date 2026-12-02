@@ -1452,6 +1452,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
                             clickable, text not browser-selectable so a single
                             click never starts a stray text selection. */}
                         <div
+                          data-diff-row-tone={isSel ? 'selected' : line.type}
                           onClick={isSelectable ? (e) => handleReviewLineClick(idx, e) : undefined}
                           className={`py-0.5 px-1 rounded flex items-start gap-1 transition-colors select-none ${
                             isSel
@@ -1486,7 +1487,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
                             ⌘↵ sends; Esc blurs. */}
                         {commentForGroup != null && (
                           <div
-                            className="flex items-start ml-6 mr-1 my-1 pl-3 pr-2 py-1.5 bg-x-accent-ink/8 border border-x-accent-ink/20 rounded-md"
+                            className="ive-diff-comment flex items-start ml-6 mr-1 my-1 pl-3 pr-2 py-1.5 bg-x-accent-ink/8 border border-x-accent-ink/20 rounded-md"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <span className="text-x-accent-ink text-[11px] font-semibold shrink-0 pt-0.5 mr-2">{'→'}</span>
@@ -1825,6 +1826,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
                           return (
                             <div key={idx} className="flex flex-col animate-fadeIn">
                               <div
+                                data-diff-row-tone={isSel ? 'selected' : line.type}
                                 onClick={isSelectable ? (e) => handleReviewLineClick(idx, e) : undefined}
                                 className={`py-0.5 px-2 rounded flex items-start gap-2 transition-colors select-none ${
                                   isSel
@@ -1855,7 +1857,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
 
                               {commentForGroup != null && (
                                 <div
-                                  className="flex items-start ml-10 mr-2 my-1.5 pl-3 pr-2 py-2 bg-x-accent-ink/8 border border-x-accent-ink/25 rounded-lg"
+                                  className="ive-diff-comment flex items-start ml-10 mr-2 my-1.5 pl-3 pr-2 py-2 bg-x-accent-ink/8 border border-x-accent-ink/25 rounded-lg"
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <span className="text-x-accent-ink text-xs font-semibold shrink-0 pt-0.5 mr-2">{'→'}</span>
@@ -1921,7 +1923,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
                             <div key={rowIdx} className="flex flex-col animate-fadeIn">
                               <div className="flex w-full border-b border-x-line-subtle hover:bg-x-hover">
                                 {/* Left Cell (Original) */}
-                                <div className={`flex-1 flex min-w-0 border-r border-x-line-subtle py-0.5 px-2 ${
+                                <div data-diff-row-tone={isLeftSel ? 'selected' : left?.line.type} className={`flex-1 flex min-w-0 border-r border-x-line-subtle py-0.5 px-2 ${
                                   isLeftSel ? 'bg-x-accent/12 border-l-2 border-x-accent' : left?.line.type === 'remove' ? 'bg-x-accent-ink/[0.05]' : ''
                                 }`}>
                                   {left ? (
@@ -1951,7 +1953,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
                                 </div>
 
                                 {/* Right Cell (Modified) */}
-                                <div className={`flex-1 flex min-w-0 py-0.5 px-2 ${
+                                <div data-diff-row-tone={isRightSel ? 'selected' : right?.line.type} className={`flex-1 flex min-w-0 py-0.5 px-2 ${
                                   isRightSel ? 'bg-x-accent/12 border-l-2 border-x-accent' : right?.line.type === 'add' ? 'bg-x-good/[0.045]' : ''
                                 }`}>
                                   {right ? (
@@ -1983,7 +1985,7 @@ export default function SessionSidebar({ sessionId, initialFile = null, initialT
 
                               {/* Comment box inline span across both columns */}
                               {commentForGroup != null && (
-                                <div className="my-2 mx-8 p-3 bg-x-accent-ink/8 rounded-lg border border-x-accent-ink/25">
+                                <div className="ive-diff-comment my-2 mx-8 p-3 bg-x-accent-ink/8 rounded-lg border border-x-accent-ink/25">
                                   <div className="flex items-start gap-2">
                                     <span className="text-x-accent-ink text-xs font-semibold shrink-0 pt-0.5">{'→'}</span>
                                     <textarea

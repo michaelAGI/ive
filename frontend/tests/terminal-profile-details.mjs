@@ -16,6 +16,8 @@ const rgb = hex => 'rgb(' + hex.slice(1).match(/../g).map(pair => parseInt(pair,
 try {
   const f = await createTourFixture(browser, {
     width: 1200, height: 860, settings: { product_tour_version: '2' },
+    diff: ['diff --git a/theme.js b/theme.js', '--- a/theme.js', '+++ b/theme.js', '@@ -1 +1 @@',
+      '-const color = "previous";', '+const color = "current";', ''].join('\n'),
     workspaces: [{ id: 'w', name: 'Website', path: '/isolated/website' }],
     sessions: [{ id: 's', workspace_id: 'w', name: 'Session', cli_type: 'claude',
       model: 'sonnet', status: 'idle', pty_alive: true, session_type: 'worker', tags: [] }],
@@ -93,6 +95,20 @@ try {
         getComputedStyle(chip.querySelector('.ive-token-chip-preview')).opacity === '1'
     }, [rgb(chrome.cyan), rgb(chrome.surface)])
     if (out) await p.screenshot({ path: join(out, engine + '-find-' + name + '.png') })
+  }
+  await input.press('Escape')
+  await p.getByRole('button', { name: 'Review changes', exact: true }).first().click()
+  const keyword = p.locator('[data-review-line-index] span.text-purple-400').filter({ hasText: 'const' }).first()
+  await keyword.waitFor()
+  const ocean = terminalChrome(profileColors({ name: 'Ocean' }))
+  for (const [type, background] of [['remove', ocean['diff-del']], ['selected', ocean['diff-selected']]]) {
+    if (type === 'selected') await keyword.click()
+    await p.mouse.move(0, 0)
+    await p.waitForFunction(([type, fg, bg]) => {
+      const row = document.querySelector('[data-review-line-index] [data-diff-row-tone="' + type + '"]')
+      const word = row?.querySelector('.text-purple-400')
+      return word && getComputedStyle(row).backgroundColor === bg && getComputedStyle(word).color === fg
+    }, [type, rgb(ocean.magenta), rgb(background)])
   }
   assert.deepEqual(f.errors, [])
   await f.context.close()
