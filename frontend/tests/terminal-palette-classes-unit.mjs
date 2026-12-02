@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
-const root = new URL('../src/', import.meta.url).pathname
+const root = fileURLToPath(new URL('../src/', import.meta.url))
 const css = readFileSync(join(root, 'index.css'), 'utf8')
 const block = css.match(/html\[data-terminal-profile\]\s*\{([^}]*)\}/)?.[1] ?? ''
 const PALETTE = 'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'

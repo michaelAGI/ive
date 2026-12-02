@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { terminalChrome } from '../src/lib/terminalChrome.js'
+import { terminalChrome, terminalSearchColors } from '../src/lib/terminalChrome.js'
 import { TERMINAL_PROFILES, profileColors } from '../src/lib/terminalProfiles.js'
 
 function contrast(a, b) {
@@ -21,10 +21,15 @@ test('text, links, status and buttons stay readable on each profile and on low-c
     const t = terminalChrome(colors)
     assert.equal(t.bg, colors.background)
     for (const surface of [t.bg, t.surface, t['surface-2']]) {
-      for (const key of ['ink', 'muted', 'faint', 'accent', 'good', 'warning', 'danger']) {
+      for (const key of ['ink', 'muted', 'faint', 'accent', 'good', 'warning', 'danger', 'cyan', 'magenta', 'orange']) {
         assert.ok(contrast(surface, t[key]) >= 4.5, key + ' on ' + surface)
       }
     }
     assert.ok(contrast(t.accent, t['on-accent']) >= 4.5)
+    const search = terminalSearchColors(colors)
+    assert.equal(search.active, t.accent)
+    assert.notEqual(search.match, search.active)
+    assert.ok(contrast(search.matchInk, search.match) >= 4.5)
+    assert.ok(contrast(search.activeInk, search.active) >= 4.5)
   }
 })

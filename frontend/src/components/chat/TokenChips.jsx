@@ -33,13 +33,13 @@ export default function TokenChips({ text, sessionId, className = '' }) {
         <span
           key={i}
           title={t.tooltip}
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-mono border ${t.style} max-w-[280px] truncate`}
+          className={`ive-token-chip inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-mono border ${t.style} max-w-[280px] truncate`}
         >
           <span className="font-medium shrink-0">{t.label}</span>
           {t.preview && (
             <>
               <span className="opacity-50 shrink-0">→</span>
-              <span className="opacity-80 truncate">{t.preview}</span>
+              <span className="ive-token-chip-preview opacity-80 truncate">{t.preview}</span>
             </>
           )}
         </span>

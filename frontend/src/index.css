@@ -212,7 +212,7 @@ html[data-terminal-profile] {
   --color-cyan-400: var(--x-cyan);
   --color-amber-400: var(--x-warning);
   --color-yellow-500: var(--x-warning);
-  --color-orange-400: color-mix(in srgb, var(--x-warning), var(--x-danger));
+  --color-orange-400: var(--x-orange);
   /* Code viewer (syntaxHighlightPrism.js), tag chips (tokens.js) and error
      lines use the terminal's ANSI colors as well. The fixed pastels drop to
      about 1.2:1 on light profiles such as Novel. */
@@ -228,7 +228,7 @@ html[data-terminal-profile] {
   --color-yellow-300: var(--x-warning);
   --color-amber-300: var(--x-warning);
   --color-amber-500: var(--x-warning);
-  --color-orange-300: color-mix(in srgb, var(--x-warning), var(--x-danger));
+  --color-orange-300: var(--x-orange);
   --color-emerald-300: var(--x-good);
   --color-emerald-400: var(--x-good);
   --color-emerald-500: var(--x-good);
@@ -242,6 +242,11 @@ html[data-terminal-profile] {
   --color-zinc-500: var(--x-faint);
   --color-zinc-600: var(--x-faint);
 }
+
+/* Keep small chip text on a surface the profile has been checked against.
+   The text and the outline still identify each kind of token. */
+html[data-terminal-profile] .ive-token-chip { background-color: var(--x-surface); }
+html[data-terminal-profile] .ive-token-chip-preview { opacity: 1; }
 
 @theme {
   --font-display: "Inter", system-ui, -apple-system, sans-serif;

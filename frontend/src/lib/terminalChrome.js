@@ -54,7 +54,20 @@ export function terminalChrome(colors) {
     line: mix(bg, ink, 0.14), 'line-subtle': mix(bg, ink, 0.09), 'line-strong': mix(bg, ink, 0.26),
     hover: raised, accent, 'on-accent': onAccent,
     tint: mix(bg, colors.selectionBackground, 0.32), 'tint-line': mix(bg, accent, 0.42),
+    orange: readable(mix(colors.yellow, colors.red, 0.5)),
     cyan: readable(colors.cyan), magenta: readable(colors.magenta),
     good: readable(colors.green), warning: readable(colors.yellow), danger: readable(colors.red),
   }
+}
+
+// xterm decorations require opaque RGB values. Keep other hits quieter than
+// the active one and choose their text against the actual blended background.
+export function terminalSearchColors(colors) {
+  const { bg, ink, accent, 'on-accent': activeInk } = terminalChrome(colors)
+  const match = mix(bg, accent, 0.40)
+  const a = luminance(match)
+  const b = luminance(ink)
+  const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+  const matchInk = contrast >= 4.5 ? ink : (schemeForBackground(match) === 'dark' ? WHITE : BLACK)
+  return { match, matchInk, active: accent, activeInk }
 }

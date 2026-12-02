@@ -2027,7 +2027,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
           />
         </div>
         {/* ⌘F: find in this terminal's buffer (components/find). */}
-        {!overviewPreview && <TerminalFindBar sessionId={sessionId} termRef={termRef} openRef={findRef} />}
+        {!overviewPreview && <TerminalFindBar sessionId={sessionId} termRef={termRef} colors={colors} openRef={findRef} />}
         {phone && phonePaste && (
           <button
             type="button"

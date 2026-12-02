@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import useStore from '../../state/store'
 import FindBar, { openAndFocus } from './FindBar'
 import { findInTerminalLines, formatFindStatus, stepIndex, MAX_FIND_MATCHES } from '../../lib/findText'
+import { terminalSearchColors } from '../../lib/terminalChrome'
 import { registerFindTarget } from '../../lib/findRouter'
 
 // ⌘F in a terminal: searches the xterm buffer (scrollback + screen). The
@@ -29,14 +30,12 @@ function bufferLines(term) {
 }
 
 const MAX_DECORATIONS = 500
-const MATCH_BG = '#F5D547'
-const CURRENT_BG = '#F59E0B'
-const CURRENT_FG = '#15171A'
 
-function decorate(term, matches, index) {
+function decorate(term, matches, index, colors) {
   const out = []
   const buffer = term?.buffer?.active
   if (!buffer || buffer.type === 'alternate' || !term.registerDecoration) return out
+  const palette = terminalSearchColors(colors)
   const cursorAbs = buffer.baseY + buffer.cursorY
   const list = matches.length > MAX_DECORATIONS
     ? [matches[index]].filter(Boolean)
@@ -50,8 +49,8 @@ function decorate(term, matches, index) {
         marker,
         x: m.col,
         width: Math.min(m.length, term.cols - m.col),
-        backgroundColor: current ? CURRENT_BG : MATCH_BG,
-        foregroundColor: CURRENT_FG,
+        backgroundColor: current ? palette.active : palette.match,
+        foregroundColor: current ? palette.activeInk : palette.matchInk,
         layer: 'top',
       })
       out.push(deco ? { deco, marker } : { marker })
@@ -60,7 +59,7 @@ function decorate(term, matches, index) {
   return out
 }
 
-export default function TerminalFindBar({ sessionId, termRef, openRef = null }) {
+export default function TerminalFindBar({ sessionId, termRef, colors, openRef = null }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState([])
@@ -174,8 +173,8 @@ export default function TerminalFindBar({ sessionId, termRef, openRef = null }) 
   useEffect(() => {
     clearDecorations()
     if (!open || !matches.length) return
-    decorationsRef.current = decorate(termRef.current, matches.slice(0, MAX_FIND_MATCHES), index)
-  }, [open, matches, index, termRef, clearDecorations])
+    decorationsRef.current = decorate(termRef.current, matches.slice(0, MAX_FIND_MATCHES), index, colors)
+  }, [open, matches, index, colors, termRef, clearDecorations])
   useEffect(() => clearDecorations, [clearDecorations])
 
   const step = useCallback((dir) => {
