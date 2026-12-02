@@ -9,8 +9,18 @@
     } else if (t !== 'dark' && t !== 'light') {
       t = 'light';
     }
+    var background;
+    try {
+      var profile = JSON.parse(localStorage.getItem('ive.terminal-colors.v1'));
+      if (profile && profile.name !== 'app' && /^#[0-9a-f]{6}$/i.test(profile.background) &&
+          (profile.scheme === 'dark' || profile.scheme === 'light')) {
+        background = profile.background;
+        t = profile.scheme;
+        document.documentElement.style.setProperty('--ive-boot-bg', background);
+      }
+    } catch (e) { /* Older records are resolved when the application mounts. */ }
     document.documentElement.setAttribute('data-theme', t);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', t === 'light' ? '#FFFFFF' : '#0E1014');
+    if (meta) meta.setAttribute('content', background || (t === 'light' ? '#FFFFFF' : '#0E1014'));
   } catch (e) { /* :root light tokens remain the default */ }
 })();

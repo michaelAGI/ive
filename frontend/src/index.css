@@ -187,6 +187,34 @@ html[data-theme="dark"] {
   --x-scrollbar-hover: #6B7280;
 }
 
+/* A selected terminal profile supplies the base colors. Derived states share
+   those same colors across app chrome, dialogs and workspaces. */
+html[data-terminal-profile] {
+  --x-ink-secondary: var(--x-muted);
+  --x-accent-ink: var(--x-accent);
+  --x-link: var(--x-accent);
+  --x-focus: var(--x-accent);
+  --x-running: var(--x-accent);
+  --x-waiting: var(--x-warning);
+  --x-done: var(--x-good);
+  --x-failed: var(--x-danger);
+  --x-stopped: var(--x-faint);
+  --x-waiting-soft: color-mix(in srgb, var(--x-warning) 12%, var(--x-bg));
+  --x-done-soft: color-mix(in srgb, var(--x-good) 12%, var(--x-bg));
+  --x-failed-soft: color-mix(in srgb, var(--x-danger) 12%, var(--x-bg));
+  --x-diff-add: var(--x-done-soft);
+  --x-diff-del: var(--x-failed-soft);
+  --x-tooltip-bg: var(--x-ink);
+  --x-tooltip-ink: var(--x-bg);
+  --x-scrollbar-hover: var(--x-muted);
+  --color-blue-400: var(--x-accent);
+  --color-sky-400: var(--x-accent);
+  --color-cyan-400: var(--x-cyan);
+  --color-amber-400: var(--x-warning);
+  --color-yellow-500: var(--x-warning);
+  --color-orange-400: color-mix(in srgb, var(--x-warning), var(--x-danger));
+}
+
 @theme {
   --font-display: "Inter", system-ui, -apple-system, sans-serif;
   --font-sans: "Inter", system-ui, -apple-system, sans-serif;
@@ -283,7 +311,7 @@ body {
   font-family: var(--font-sans);
   font-size: var(--x-fs-body);
   line-height: 1.45;
-  background: var(--x-bg);
+  background: var(--ive-boot-bg, var(--x-bg));
   color: var(--x-ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -292,6 +320,11 @@ body {
 
 ::selection {
   background: color-mix(in srgb, var(--x-accent) 25%, transparent);
+}
+
+html[data-terminal-profile] ::selection {
+  background: var(--x-accent);
+  color: var(--x-on-accent);
 }
 
 /* ─── Mobile: tap targets and touch behavior ───────────────────────── */
@@ -1190,7 +1223,7 @@ pre {
 .ive-flow-steps li > span { display:flex; align-items:center; justify-content:center; width:24px; height:24px; border:1px solid var(--x-line-strong); border-radius:50%; font:11px var(--font-mono) }
 .ive-flow-steps .is-reached > span { color:var(--x-accent-ink); border-color:var(--x-accent) }
 .ive-flow-steps [aria-current] { font-weight:700; color:var(--x-ink) }
-.ive-flow-steps [aria-current] > span { background:var(--x-accent); color:#fff }
+.ive-flow-steps [aria-current] > span { background:var(--x-accent); color:var(--x-on-accent) }
 .ive-flow-next { display:flex; justify-content:space-between; align-items:center; gap:20px; padding:22px; background:var(--x-surface-2); border-left:3px solid var(--x-accent); border-radius:0 6px 6px 0 }
 .ive-flow-next.is-error { border-color:var(--x-danger) }
 .ive-flow-next h3 { font:600 24px/1.2 var(--font-display); letter-spacing:-.025em; margin-top:6px }
@@ -1487,6 +1520,8 @@ pre {
 .ive-find-bar input:focus { border-color: transparent !important; box-shadow: none !important; }
 ::highlight(ive-find) { background-color: color-mix(in srgb, #F5C400 38%, transparent); color: inherit; }
 ::highlight(ive-find-current) { background-color: #F59E0B; color: #15171A; }
+html[data-terminal-profile] ::highlight(ive-find) { background-color: var(--x-tint); }
+html[data-terminal-profile] ::highlight(ive-find-current) { background-color: var(--x-accent); color: var(--x-on-accent); }
 
 /* ═══════════════════════════════════════════════════════════════════════════
    SHELL (components/shell): sidebar 240 px, header 44 px, foot 28 px.
@@ -1963,15 +1998,19 @@ html[data-theme="dark"] .ive-provider-logo .ive-provider-logo-dark { display: bl
 
 /* Notifications float above the workspace on their own charcoal surface.
    One grouped recovery notice replaces repeated per-session setup cards. */
-.ive-notification-region {
+html:not([data-terminal-profile]) .ive-notification-region {
+  color-scheme:dark;
   --x-bg:#1e2023; --x-surface:#242629; --x-surface-2:#2b2d31;
   --x-ink:#f4f5f7; --x-ink-secondary:#d0d2d6; --x-muted:#aeb3bb;
   --x-line:#464a52; --x-line-subtle:#393d44; --x-hover:#35383d; --x-focus:#9ca3af;
   --x-accent:#b8caff; --x-accent-ink:#c5d3ff; --x-good:#9ae1b5;
+  --x-warning:#f2c178; --x-line-strong:#ffffff44;
+}
+.ive-notification-region {
   position:fixed; z-index:1100; top:72px; right:20px; left:auto;
   width:372px; max-width:calc(100vw - 32px); max-height:calc(100dvh - 96px);
   display:flex; flex-direction:column; gap:8px; overflow:visible;
-  color:var(--x-ink); font-family:var(--font-sans); color-scheme:dark;
+  color:var(--x-ink); font-family:var(--font-sans);
   pointer-events:none;
 }
 .ive-notification-stack { display:flex; flex-direction:column; gap:10px; overflow:auto; max-height:calc(100dvh - 152px); padding:12px; margin:-12px; scrollbar-width:thin; pointer-events:none; }
@@ -1981,36 +2020,37 @@ html[data-theme="dark"] .ive-provider-logo .ive-provider-logo-dark { display: bl
 .ive-notice-heading { display:flex; align-items:flex-start; gap:10px; }
 .ive-notice-title { flex:1; min-width:0; }
 .ive-notice h2 { margin:2px 0 0; font-family:var(--font-sans); font-size:14px; line-height:1.4; font-weight:600; letter-spacing:-.015em; color:var(--x-ink); }
-.ive-notice-eyebrow { display:block; font-family:var(--font-mono); font-size:9px; font-weight:500; letter-spacing:.06em; color:#f2c178; }
+.ive-notice-eyebrow { display:block; font-family:var(--font-mono); font-size:9px; font-weight:500; letter-spacing:.06em; color:var(--x-warning); }
 .ive-notice-provider { width:32px; height:32px; display:grid; place-items:center; border-radius:9px; background:#ffffff0c; flex-shrink:0; }
 .ive-notice-provider .ive-provider-logo { width:19px; height:19px; }
-.ive-notification-region .ive-provider-logo-light { display:none; }
-.ive-notification-region .ive-provider-logo-dark { display:block; }
+html:not([data-terminal-profile]) .ive-notification-region .ive-provider-logo-light { display:none; }
+html:not([data-terminal-profile]) .ive-notification-region .ive-provider-logo-dark { display:block; }
 .ive-notice > p { margin:10px 0 0 42px; color:var(--x-ink-secondary); overflow-wrap:anywhere; }
 .ive-notification-region button.ive-notice-close { min-width:28px; min-height:28px; width:28px; height:28px; margin:-5px -6px 0 0; display:grid; place-items:center; flex-shrink:0; border:0; border-radius:7px; color:var(--x-muted); background:transparent; }
 .ive-notification-region button.ive-notice-close:hover { background:var(--x-hover); color:var(--x-ink); }
 .ive-notice-footer { display:flex; align-items:center; gap:12px; justify-content:space-between; margin:14px 0 0 42px; }
 .ive-notice-context { color:var(--x-muted); font-size:11px; line-height:1.4; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.ive-notification-region button.ive-notice-action { min-height:30px; min-width:0; padding:5px 9px; display:inline-flex; align-items:center; justify-content:center; gap:5px; flex-shrink:0; border:1px solid #ffffff26; border-radius:7px; background:#ffffff0b; color:var(--x-ink); font-size:11px; font-weight:600; }
-.ive-notification-region button.ive-notice-action:hover { background:#ffffff19; border-color:#ffffff44; }
+.ive-notification-region button.ive-notice-action { min-height:30px; min-width:0; padding:5px 9px; display:inline-flex; align-items:center; justify-content:center; gap:5px; flex-shrink:0; border:1px solid var(--x-line); border-radius:7px; background:var(--x-surface-2); color:var(--x-ink); font-size:11px; font-weight:600; }
+.ive-notification-region button.ive-notice-action:hover { background:var(--x-hover); border-color:var(--x-line-strong); }
 .ive-notification-region button:focus-visible { outline:1px solid var(--x-focus); outline-offset:2px; }
 .ive-notification-region button:disabled { opacity:.55; cursor:wait; }
 .ive-notice-details { border-top:1px solid var(--x-line); margin-top:14px; padding-top:12px; color:var(--x-ink-secondary); }
 .ive-notice-details ol { list-style:decimal; padding-left:19px; display:grid; gap:7px; }
 .ive-notice-details > p { margin-top:10px; font-size:11px; color:var(--x-muted); }
-.ive-notice-details code { background:#ffffff10; border-radius:3px; padding:1px 4px; }
+.ive-notice-details code { background:var(--x-surface-2); border-radius:3px; padding:1px 4px; }
 .ive-notice-sessions { display:grid; gap:5px; margin-top:12px; }
 .ive-notice-sessions button { display:flex; align-items:center; justify-content:space-between; gap:12px; text-align:left; padding:8px 10px; border:1px solid var(--x-line); border-radius:7px; color:var(--x-ink); background:transparent; }
 .ive-notice-sessions button:hover { background:var(--x-hover); }
 .ive-notice-sessions button span { min-width:0; }
 .ive-notice-sessions strong { display:block; font-size:11px; font-weight:500; overflow-wrap:anywhere; }
 .ive-notice-sessions small { display:block; color:var(--x-muted); font-size:10px; font-family:var(--font-mono); }
-.ive-notice-symbol { flex-shrink:0; display:grid; place-items:center; width:23px; height:23px; border-radius:50%; background:#b8caff18; color:#b8caff; }
-.ive-notice--success .ive-notice-symbol { color:#9ae1b5; background:#9ae1b514; }
-.ive-notice--warning .ive-notice-symbol { color:#f2c178; background:#f2c17814; }
+.ive-notice-symbol { flex-shrink:0; display:grid; place-items:center; width:23px; height:23px; border-radius:50%; background:color-mix(in srgb, currentColor 10%, transparent); color:var(--x-accent); }
+.ive-notice--success .ive-notice-symbol { color:var(--x-good); }
+.ive-notice--warning .ive-notice-symbol { color:var(--x-warning); }
 .ive-notice-message { flex:1; margin:1px 0 0; overflow-wrap:anywhere; color:var(--x-ink); font-size:12px; }
 .ive-notice:not(.ive-notice--setup) .ive-notice-footer { margin-left:33px; }
 .ive-notification-overflow { pointer-events:auto; align-self:flex-end; display:flex; align-items:center; gap:7px; padding:7px 11px; margin-top:0; min-height:32px; background:var(--x-surface); color:var(--x-ink-secondary); border:1px solid var(--x-line); border-radius:20px; box-shadow:0 3px 8px #09122220; font-size:11px; }
+html[data-terminal-profile] .ive-notice-provider { background:var(--x-hover); }
 @keyframes ive-notice-arrive { from {opacity:0;transform:translateY(-5px)} to {opacity:1;transform:translateY(0)} }
 @media(max-width:600px) {
   .ive-notification-region { top:64px; right:12px; left:auto; width:calc(100vw - 24px); max-width:372px; }

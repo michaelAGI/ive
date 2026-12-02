@@ -69,5 +69,8 @@ export function getSessionIdentity(sessionOrId) {
 
 export function sessionIdentityStyle(sessionOrId) {
   const color = getSessionIdentity(sessionOrId)
-  return { '--ive-session-light': color.light, '--ive-session-dark': color.dark }
+  return {
+    '--ive-session-light': color.light, '--ive-session-dark': color.dark,
+    '--ive-session-profile': 'var(--identity-' + color.name + ')',
+  }
 }

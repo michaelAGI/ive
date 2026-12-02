@@ -370,7 +370,7 @@ function AuthRecoveryToast({ notif, session, dismiss }) {
         <button
           onClick={restart}
           disabled={Boolean(busy)}
-          className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] rounded bg-x-accent text-white hover:bg-x-accent/90 disabled:opacity-50 transition-colors"
+          className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] rounded bg-x-accent text-x-on-accent hover:bg-x-accent/90 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={11} className={busy === 'restart' ? 'animate-spin' : ''} />
           Restart / re-sync

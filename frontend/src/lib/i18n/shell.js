@@ -95,12 +95,14 @@ registerDictionary('settings', {
 
 registerDictionary('terminalColors', {
   en: {
+    scope: 'The profile also sets the workspace colors.',
     title: 'Terminal colors', follow: 'Follow IVE theme', custom: 'Custom', preview: 'Terminal color preview',
     background: 'Background', foreground: 'Text', cursor: 'Cursor', selectionBackground: 'Selection',
     ansi: 'ANSI colors', bright: '{color} (bright)', black: 'Black', red: 'Red', green: 'Green',
     yellow: 'Yellow', blue: 'Blue', magenta: 'Magenta', cyan: 'Cyan', white: 'White',
   },
   de: {
+    scope: 'Das Profil bestimmt auch die Farben der Oberfläche.',
     title: 'Terminalfarben', follow: 'IVE-Design folgen', custom: 'Eigene Farben', preview: 'Vorschau der Terminalfarben',
     background: 'Hintergrund', foreground: 'Text', cursor: 'Cursor', selectionBackground: 'Markierung',
     ansi: 'ANSI-Farben', bright: '{color} (hell)', black: 'Schwarz', red: 'Rot', green: 'Grün',

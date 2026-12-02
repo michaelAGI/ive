@@ -76,9 +76,10 @@ test('all identity titles retain text contrast on the light and dark tinted head
 })
 
 test('identity style exposes only theme colors, leaving status and geometry independent', () => {
-  assert.deepEqual(Object.keys(sessionIdentityStyle('s1')), ['--ive-session-light', '--ive-session-dark'])
+  assert.deepEqual(Object.keys(sessionIdentityStyle('s1')), ['--ive-session-light', '--ive-session-dark', '--ive-session-profile'])
   for (const id of [null, '', 'Session-ä', '7de248a7-97e9-44ef-a6bc-91983ca2f20e']) {
     assert.match(getSessionIdentity(id).light, /^#[0-9A-F]{6}$/)
+    assert.equal(sessionIdentityStyle(id)['--ive-session-profile'], 'var(--identity-' + getSessionIdentity(id).name + ')')
     assert.match(getSessionIdentity(id).dark, /^#[0-9A-F]{6}$/)
   }
 })

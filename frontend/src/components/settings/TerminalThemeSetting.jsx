@@ -22,13 +22,14 @@ export default function TerminalThemeSetting() {
     <div className="space-y-2" data-terminal-theme-setting="">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label htmlFor={id} className="text-xs font-medium text-x-ink">{t('terminalColors.title')}</label>
-        <select id={id} value={name} onChange={event => selectTerminalProfile(event.target.value, colors)}
+        <select id={id} aria-describedby={id + '-scope'} value={name} onChange={event => selectTerminalProfile(event.target.value, colors)}
           className="max-w-full rounded-md border border-x-line bg-x-surface-2 px-2 py-1 text-xs text-x-ink-secondary focus:border-x-accent focus:outline-none focus:ring-[3px] focus:ring-x-focus">
           <option value="app">{t('terminalColors.follow')}</option>
           {TERMINAL_PROFILES.map(preset => <option key={preset}>{preset}</option>)}
           <option value="custom">{t('terminalColors.custom')}</option>
         </select>
       </div>
+      <p className="text-xs text-x-muted" id={id + '-scope'}>{t('terminalColors.scope')}</p>
       <div aria-label={t('terminalColors.preview')} role="img"
         className="rounded-md border border-x-line px-3 py-2 font-mono text-xs leading-relaxed"
         style={{ backgroundColor: colors.background, color: colors.foreground }}>

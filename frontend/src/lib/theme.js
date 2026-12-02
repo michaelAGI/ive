@@ -1,3 +1,6 @@
+import { useTerminalPreference, profileColors, selectTerminalProfile } from './terminalProfiles.js'
+import { schemeForBackground, terminalChrome } from './terminalChrome.js'
+
 /**
  * Theme runtime — dark/light switching for the IVE design system.
  *
@@ -51,17 +54,33 @@ export function getThemePreference() {
 
 /** The resolved, currently-effective theme: "dark" | "light". */
 export function getTheme() {
+  const palette = profileColors(useTerminalPreference.getState())
+  if (palette) return schemeForBackground(palette.background)
   const pref = readStoredPreference()
   if (pref === 'dark' || pref === 'light') return pref
   if (pref === 'system') return systemTheme()
   return 'light'
 }
 
-function applyTheme(theme) {
+let appliedTokens = []
+function applyTheme(theme = getTheme()) {
   const root = document.documentElement
+  const preference = useTerminalPreference.getState()
+  const palette = profileColors(preference)
+  if (palette) {
+    const tokens = terminalChrome(palette)
+    root.dataset.terminalProfile = preference.name
+    appliedTokens = Object.keys(tokens)
+    for (const [key, color] of Object.entries(tokens)) root.style.setProperty('--x-' + key, color)
+  } else {
+    delete root.dataset.terminalProfile
+    for (const key of appliedTokens) root.style.removeProperty('--x-' + key)
+    appliedTokens = []
+  }
+  root.style.removeProperty('--ive-boot-bg')
   root.dataset.theme = theme
   const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) meta.setAttribute('content', META_THEME_COLORS[theme] || META_THEME_COLORS.dark)
+  if (meta) meta.setAttribute('content', palette?.background || META_THEME_COLORS[theme])
   for (const fn of listeners) {
     try { fn(theme) } catch { /* listener errors must not break theming */ }
   }
@@ -79,7 +98,12 @@ export function setTheme(preference) {
     ? preference
     : 'system'
   try { window.localStorage.setItem(THEME_STORAGE_KEY, value) } catch { /* best-effort */ }
-  applyTheme(value === 'system' ? systemTheme() : value)
+  if (useTerminalPreference.getState().name !== 'app') {
+    // The preference subscription applies the stored base theme.
+    selectTerminalProfile('app')
+  } else {
+    applyTheme(value === 'system' ? systemTheme() : value)
+  }
 }
 
 /** Flip between dark and light (stores an explicit choice). */
@@ -102,7 +126,8 @@ export function subscribeTheme(fn) {
  * Idempotent enough for a single SPA entry; call once from main.jsx.
  */
 export function initTheme() {
-  applyTheme(getTheme())
+  applyTheme()
+  useTerminalPreference.subscribe(() => applyTheme())
   try {
     const media = window.matchMedia('(prefers-color-scheme: light)')
     const onChange = () => {

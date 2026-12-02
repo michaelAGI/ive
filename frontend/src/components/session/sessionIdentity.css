@@ -8,6 +8,21 @@
 html[data-theme="dark"] .ive-session-identity {
   --ive-session-color: var(--ive-session-dark);
 }
+html[data-terminal-profile] .ive-session-identity {
+  --ive-session-color: var(--ive-session-profile);
+  --identity-blue: var(--x-accent);
+  --identity-violet: color-mix(in srgb, var(--x-accent), var(--x-magenta));
+  --identity-teal: color-mix(in srgb, var(--x-good), var(--x-cyan));
+  --identity-copper: color-mix(in srgb, var(--x-danger), var(--x-warning));
+  --identity-magenta: var(--x-magenta);
+  --identity-olive: color-mix(in srgb, var(--x-good), var(--x-warning));
+  --identity-cyan: var(--x-cyan);
+  --identity-indigo: color-mix(in srgb, var(--x-accent) 75%, var(--x-magenta));
+  --identity-bronze: var(--x-warning);
+  --identity-plum: color-mix(in srgb, var(--x-magenta), var(--x-danger));
+  --identity-emerald: var(--x-good);
+  --identity-slate: color-mix(in srgb, var(--x-cyan), var(--x-muted));
+}
 .ive-session-identity .ive-session-heading {
   background: color-mix(in srgb, var(--ive-session-color) 7%, var(--x-surface-2));
   border-bottom-color: var(--ive-session-border);
