@@ -139,16 +139,29 @@ try {
   await p.setViewportSize({ width: 800, height: 740 })
   if (out) await p.screenshot({ path: join(out, engine + '-narrow.png') })
   await select.selectOption('app')
-  const appBackground = () => p.locator('[data-terminal-theme-setting] [role=img]').evaluate(el => getComputedStyle(el).backgroundColor)
-  assert.equal(await p.locator('html').getAttribute('data-terminal-profile'), null)
-  const light = await appBackground()
-  await verifyBackground(light)
+  async function verifyAppTheme(theme, rgb) {
+    await p.waitForFunction(([scheme, expected]) => {
+      const root = document.documentElement
+      const preview = document.querySelector('[data-terminal-theme-setting] [role=img]')
+      return !root.hasAttribute('data-terminal-profile') && root.dataset.theme === scheme &&
+        getComputedStyle(preview).backgroundColor === expected
+    }, [theme, rgb])
+    await verifyBackground(rgb)
+  }
+  await verifyAppTheme('light', 'rgb(238, 240, 243)')
   await p.getByRole('button', { name: 'Switch to dark theme' }).click()
-  const dark = await appBackground()
-  assert.notEqual(dark, light)
-  await verifyBackground(dark)
+  await verifyAppTheme('dark', 'rgb(29, 32, 39)')
   assert.deepEqual(f.errors, [])
   await f.context.close()
+  // Pause the application bundle to inspect the first paint after an upgrade.
+  const legacy = await createTourFixture(browser, {
+    storage: { 'ive.terminal-colors.v1': { name: 'Codex · Clear Dark', custom: null } },
+  })
+  await legacy.page.route('**/assets/*.js', route => route.abort())
+  await legacy.page.goto('http://ive-guide.test/')
+  assert.equal(await legacy.page.locator('html').getAttribute('data-theme'), 'dark')
+  assert.equal(await legacy.page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(33, 39, 52)')
+  await legacy.context.close()
   console.log(engine + ': live settings, renderer colors, two terminals, reload and follow-IVE passed')
 } finally {
   await browser.close()

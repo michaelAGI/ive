@@ -12,13 +12,21 @@
     var background;
     try {
       var profile = JSON.parse(localStorage.getItem('ive.terminal-colors.v1'));
-      if (profile && profile.name !== 'app' && /^#[0-9a-f]{6}$/i.test(profile.background) &&
-          (profile.scheme === 'dark' || profile.scheme === 'light')) {
-        background = profile.background;
-        t = profile.scheme;
-        document.documentElement.style.setProperty('--ive-boot-bg', background);
+      if (profile && profile.name !== 'app') {
+        var table = JSON.parse(document.querySelector('meta[name="ive-terminal-backgrounds"]').content);
+        var candidate = profile.name === 'custom' ? profile.custom && profile.custom.background : table[profile.name];
+        if (typeof candidate === 'string' && /^#[0-9a-f]{6}$/i.test(candidate)) {
+          background = candidate;
+          var rgb = background.slice(1).match(/../g).map(function (pair) {
+            var n = parseInt(pair, 16) / 255;
+            return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+          });
+          var luminance = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+          t = luminance < Math.sqrt(0.0525) - 0.05 ? 'dark' : 'light';
+          document.documentElement.style.setProperty('--x-bg', background);
+        }
       }
-    } catch (e) { /* Older records are resolved when the application mounts. */ }
+    } catch (e) { /* Invalid records fall back to the base theme. */ }
     document.documentElement.setAttribute('data-theme', t);
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', background || (t === 'light' ? '#FFFFFF' : '#0E1014'));

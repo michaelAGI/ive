@@ -74,10 +74,10 @@ function applyTheme(theme = getTheme()) {
     for (const [key, color] of Object.entries(tokens)) root.style.setProperty('--x-' + key, color)
   } else {
     delete root.dataset.terminalProfile
+    root.style.removeProperty('--x-bg') // Discard any first-paint override from an invalid saved palette.
     for (const key of appliedTokens) root.style.removeProperty('--x-' + key)
     appliedTokens = []
   }
-  root.style.removeProperty('--ive-boot-bg')
   root.dataset.theme = theme
   const meta = document.querySelector('meta[name="theme-color"]')
   if (meta) meta.setAttribute('content', palette?.background || META_THEME_COLORS[theme])

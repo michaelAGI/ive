@@ -311,7 +311,7 @@ body {
   font-family: var(--font-sans);
   font-size: var(--x-fs-body);
   line-height: 1.45;
-  background: var(--ive-boot-bg, var(--x-bg));
+  background: var(--x-bg);
   color: var(--x-ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

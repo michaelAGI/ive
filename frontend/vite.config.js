@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { PRESETS } from './src/lib/terminalPalettes.js'
 import tailwindcss from '@tailwindcss/vite'
 import { iveExtensionPlugin, selectExtensions } from './extension-build.mjs'
 import { reviewedProductSelection } from './reviewed-products.mjs'
@@ -36,6 +37,14 @@ export default defineConfig({
   envDir: false,
   plugins: [
     iveExtensionPlugin(), react(), tailwindcss(),
+    {
+      name: 'ive-terminal-first-paint',
+      transformIndexHtml() {
+        // The blocking bootstrap can resolve even a profile saved by an older app.
+        const backgrounds = Object.fromEntries(Object.entries(PRESETS).map(([name, colors]) => [name, colors.background]))
+        return [{ tag: 'meta', attrs: { name: 'ive-terminal-backgrounds', content: JSON.stringify(backgrounds) }, injectTo: 'head-prepend' }]
+      },
+    },
     {
       name: 'ive-team-build-profile',
       generateBundle() {
