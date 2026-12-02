@@ -1,33 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
+import { appliedScheme, cssTokens } from '../../lib/cssTokens'
+import { subscribeTheme } from '../../lib/theme'
 
-let mermaidReady = null // shared init promise
+let mermaidModule = null // shared import promise
 
-function xColor(name, fallback) {
-  if (typeof document === 'undefined') return fallback
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
+const FALLBACK = {
+  surface: '#FFFFFF', ink: '#16181A', accent: '#1647FF', muted: '#8A8F98', 'surface-2': '#F3F2EF', bg: '#F4F5F6',
 }
 
-async function ensureMermaid() {
-  if (!mermaidReady) {
-    mermaidReady = import('mermaid').then(m => {
-      m.default.initialize({
-        startOnLoad: false,
-        theme: 'base',
-        themeVariables: {
-          primaryColor: xColor('--x-surface', '#FFFFFF'),
-          primaryTextColor: xColor('--x-ink', '#16181A'),
-          primaryBorderColor: xColor('--x-accent', '#1647FF'),
-          lineColor: xColor('--x-muted', '#8A8F98'),
-          secondaryColor: xColor('--x-surface-2', '#F3F2EF'),
-          tertiaryColor: xColor('--x-bg', '#F4F5F6'),
-          fontFamily: 'ui-monospace, monospace',
-          fontSize: '12px',
-        },
-      })
-      return m.default
-    })
+// Mermaid keeps one global configuration. Every render reads the current
+// tokens, so a diagram drawn after a profile change uses that profile.
+function themeVariables() {
+  const t = cssTokens(FALLBACK)
+  return {
+    darkMode: appliedScheme() === 'dark',
+    background: t.bg,
+    primaryColor: t.surface,
+    primaryTextColor: t.ink,
+    primaryBorderColor: t.accent,
+    lineColor: t.muted,
+    secondaryColor: t['surface-2'],
+    tertiaryColor: t.bg,
+    fontFamily: 'ui-monospace, monospace',
+    fontSize: '12px',
   }
-  return mermaidReady
+}
+
+async function renderMermaid(id, code) {
+  mermaidModule ??= import('mermaid').then(m => m.default)
+  const mermaid = await mermaidModule
+  mermaid.initialize({ startOnLoad: false, theme: 'base', themeVariables: themeVariables() })
+  return mermaid.render(id, code)
 }
 
 let renderCounter = 0
@@ -36,14 +39,17 @@ export default function MermaidBlock({ code }) {
   const ref = useRef(null)
   const [svg, setSvg] = useState('')
   const [error, setError] = useState(null)
+  // Bumped on every theme or terminal-profile change, also between two dark
+  // profiles, so visible diagrams are drawn again in the new colors.
+  const [paletteVersion, setPaletteVersion] = useState(0)
+  useEffect(() => subscribeTheme(() => setPaletteVersion(v => v + 1)), [])
 
   useEffect(() => {
     let cancelled = false
     const id = `mermaid-${++renderCounter}`
     ;(async () => {
       try {
-        const mermaid = await ensureMermaid()
-        const { svg: rendered } = await mermaid.render(id, code)
+        const { svg: rendered } = await renderMermaid(id, code)
         if (!cancelled) {
           setSvg(rendered)
           setError(null)
@@ -58,7 +64,7 @@ export default function MermaidBlock({ code }) {
       }
     })()
     return () => { cancelled = true }
-  }, [code])
+  }, [code, paletteVersion])
 
   if (error) {
     return (

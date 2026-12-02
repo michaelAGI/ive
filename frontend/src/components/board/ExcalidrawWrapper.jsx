@@ -1,6 +1,8 @@
 import { useRef, useState, useEffect } from 'react'
 import { Pen, Square, Circle, MousePointer, Undo2, Trash2 } from 'lucide-react'
 import { IconButton } from '../ui'
+import { cssTokens } from '../../lib/cssTokens'
+import { subscribeTheme } from '../../lib/theme'
 
 const TOOLS = [
   { id: 'select', icon: MousePointer, label: 'Select/Move' },
@@ -9,7 +11,25 @@ const TOOLS = [
   { id: 'circle', icon: Circle, label: 'Circle' },
 ]
 
-const COLORS = ['#e4e4e7', '#6366f1', '#22c55e', '#ef4444', '#eab308', '#06b6d4', '#a855f7', '#f97316']
+// null = the default pen: drawn without a stored color, it follows the
+// current surface (light on dark, dark on light). The others are explicit
+// choices and keep their color in saved drawings.
+const COLORS = [null, '#6366f1', '#22c55e', '#ef4444', '#eab308', '#06b6d4', '#a855f7', '#f97316']
+
+// Without a terminal profile the sketch surface stays dark, as before.
+const DARK_SURFACE = { bg: '#0B0D14', grid: '#1C2030', label: '#6F7890', ink: '#e4e4e7', note: '#eab308' }
+
+// With a terminal profile it uses that profile like the terminal canvas does.
+// Canvas 2D cannot resolve CSS variables, so the values are read here.
+function readSurface() {
+  if (!document.documentElement.dataset.terminalProfile) return DARK_SURFACE
+  const t = cssTokens({ bg: DARK_SURFACE.bg, 'line-subtle': DARK_SURFACE.grid, muted: DARK_SURFACE.label,
+    ink: DARK_SURFACE.ink, warning: DARK_SURFACE.note })
+  return { bg: t.bg, grid: t['line-subtle'], label: t.muted, ink: t.ink, note: t.warning }
+}
+
+// Elements without a stored color: the default pen and voice notes.
+const elementColor = (el, surface) => el.color || (el.tone === 'note' ? surface.note : surface.ink)
 
 /** Extract all text notes from diagram elements */
 export function extractDiagramNotes(diagramData) {
@@ -24,7 +44,10 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
   const containerRef = useRef(null)
   const sizeRef = useRef({ w: 800, h: 600 })
   const [tool, setTool] = useState('pen')
-  const [color, setColor] = useState('#e4e4e7')
+  const [color, setColor] = useState(null)
+  const [surface, setSurface] = useState(readSurface)
+  const surfaceRef = useRef(surface)
+  surfaceRef.current = surface
   const [strokeWidth, setStrokeWidth] = useState(2)
   const elementsRef = useRef(initialData?.elements || [])
   const [elementCount, setElementCount] = useState(elementsRef.current.length)
@@ -70,6 +93,10 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
     return () => obs.disconnect()
   }, [])
 
+  // Theme and terminal-profile changes repaint the open board.
+  useEffect(() => subscribeTheme(() => setSurface(readSurface())), [])
+  useEffect(() => { redraw() }, [surface])
+
   // Load saved images
   useEffect(() => {
     elementsRef.current.forEach((el, i) => {
@@ -97,11 +124,8 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
     const { w, h } = sizeRef.current
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    // Canvas 2D fillStyle/strokeStyle can't resolve CSS custom properties, so
-    // this stays a literal hex — tuned to match the dark bg-primary/bg-hover
-    // tokens (the sketch surface is intentionally always-dark, like the
-    // terminal canvas, regardless of app theme).
-    ctx.fillStyle = '#0B0D14'
+    const colors = surfaceRef.current
+    ctx.fillStyle = colors.bg
     ctx.fillRect(0, 0, w, h)
 
     ctx.save()
@@ -114,25 +138,25 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
     const startY = Math.floor(-panRef.current.y / zoomRef.current / gs) * gs
     const endX = startX + w / zoomRef.current + gs
     const endY = startY + h / zoomRef.current + gs
-    ctx.strokeStyle = '#1C2030'
+    ctx.strokeStyle = colors.grid
     ctx.lineWidth = 0.5 / zoomRef.current
     for (let x = startX; x < endX; x += gs) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, endY); ctx.stroke() }
     for (let y = startY; y < endY; y += gs) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(endX, y); ctx.stroke() }
 
     // Elements
-    for (const el of elementsRef.current) renderElement(ctx, el)
+    for (const el of elementsRef.current) renderElement(ctx, el, colors)
 
     // Current stroke
     const path = pathRef.current
     if (drawingRef.current && path.length > 1 && tool === 'pen') {
-      ctx.strokeStyle = color; ctx.lineWidth = strokeWidth; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+      ctx.strokeStyle = color || colors.ink; ctx.lineWidth = strokeWidth; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
       ctx.beginPath(); ctx.moveTo(path[0].x, path[0].y)
       for (let i = 1; i < path.length; i++) ctx.lineTo(path[i].x, path[i].y)
       ctx.stroke()
     }
     if (drawingRef.current && startRef.current && path.length > 0 && (tool === 'rect' || tool === 'circle')) {
       const s = startRef.current, e = path[path.length - 1]
-      ctx.strokeStyle = color; ctx.lineWidth = strokeWidth
+      ctx.strokeStyle = color || colors.ink; ctx.lineWidth = strokeWidth
       if (tool === 'rect') ctx.strokeRect(s.x, s.y, e.x - s.x, e.y - s.y)
       if (tool === 'circle') {
         ctx.beginPath()
@@ -144,13 +168,13 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
     ctx.restore()
 
     // Zoom indicator
-    ctx.fillStyle = '#6F7890'
+    ctx.fillStyle = colors.label
     ctx.font = '10px monospace'
     ctx.fillText(`${Math.round(zoomRef.current * 100)}%`, 8, h - 8)
   }
 
-  const renderElement = (ctx, el) => {
-    ctx.strokeStyle = el.color || '#e4e4e7'; ctx.fillStyle = el.color || '#e4e4e7'
+  const renderElement = (ctx, el, colors) => {
+    ctx.strokeStyle = ctx.fillStyle = elementColor(el, colors)
     ctx.lineWidth = el.strokeWidth || 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
     if (el.type === 'path' && el.points?.length > 1) {
       ctx.beginPath(); ctx.moveTo(el.points[0].x, el.points[0].y)
@@ -290,7 +314,7 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
         if (e.results[i].isFinal) text += e.results[i][0].transcript
       }
       if (text.trim()) {
-        pushElement({ type: 'text', x: pos.x, y: pos.y + 14, text: text.trim(), color: '#eab308', fontSize: 14 })
+        pushElement({ type: 'text', x: pos.x, y: pos.y + 14, text: text.trim(), tone: 'note', fontSize: 14 })
       }
       setIsRecording(false)
       setVoicePos(null)
@@ -424,7 +448,7 @@ export default function ExcalidrawWrapper({ initialData, onChange, taskId }) {
           />
         ))}
         <div className="w-px h-4 bg-x-line mx-1" />
-        {COLORS.map((c) => <button key={c} onClick={() => setColor(c)} className={`w-3.5 h-3.5 rounded-full border-2 transition-colors duration-[80ms] ${color === c ? 'border-white' : 'border-transparent hover:border-x-line-strong'}`} style={{ backgroundColor: c }} />)}
+        {COLORS.map((c) => <button key={c || 'default'} type="button" onClick={() => setColor(c)} aria-pressed={color === c} aria-label={c ? `Pen color ${c}` : 'Default pen color'} title={c ? undefined : 'Default pen color, follows the board surface'} className={`w-3.5 h-3.5 rounded-full border-2 transition-colors duration-[80ms] ${color === c ? 'border-x-ink' : 'border-transparent hover:border-x-line-strong'}`} style={{ backgroundColor: c || surface.ink }} />)}
         <div className="w-px h-4 bg-x-line mx-1" />
         <select value={strokeWidth} onChange={(e) => setStrokeWidth(Number(e.target.value))} className="bg-x-surface-2 border border-x-line rounded-md px-1 py-1.5 text-[11px] text-x-ink-secondary font-mono">
           <option value={1}>1</option><option value={2}>2</option><option value={4}>4</option><option value={8}>8</option>
