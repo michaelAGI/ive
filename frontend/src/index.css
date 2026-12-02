@@ -1085,16 +1085,6 @@ code,
   font-family: var(--font-mono);
 }
 
-.xterm,
-.xterm-viewport,
-.xterm-screen {
-  background: var(--x-surface) !important;
-}
-
-.xterm-rows {
-  color: var(--x-ink);
-}
-
 [data-terminal-callout],
 .terminal-callout {
   border: 1px solid var(--x-accent) !important;
@@ -1380,12 +1370,6 @@ pre {
      instead of squeezing the text into a 40px column at 320px. */
   /* The session message box (.ive-composer) already stacks its text above its buttons. */
 }
-
-/* Board tile terminal (Terminal.jsx): fitted to the tile like any terminal,
-   with one surface colour around the character grid. */
-.is-overview-preview .xterm,
-.is-overview-preview .xterm-viewport,
-.is-overview-preview .xterm-screen { background: var(--x-surface-2) !important }
 
 /* Chat view inside an Overview tile: one tidy status line at any tile width.
    The tile is a size container, so the strip adapts to the tile, not the

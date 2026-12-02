@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { X, Send, MessageSquareQuote } from 'lucide-react'
+import { useTerminalColors } from '../../lib/terminalTheme'
 import { terminalControls } from '../../lib/terminalWriters'
 
 /**
@@ -59,6 +60,7 @@ function groupConsecutive(indices) {
 }
 
 export default function TerminalAnnotator({ sessionId, onSend, onClose }) {
+  const colors = useTerminalColors()
   const [lines, setLines] = useState([])
   const [selected, setSelected] = useState(new Set())
   const [comments, setComments] = useState({}) // groupKey -> comment text
@@ -87,7 +89,7 @@ export default function TerminalAnnotator({ sessionId, onSend, onClose }) {
     }
     // Assign message ownership
     setLines(assignMessageOwnership(merged))
-  }, [sessionId])
+  }, [sessionId, colors])
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -269,7 +271,14 @@ export default function TerminalAnnotator({ sessionId, onSend, onClose }) {
         {/* Line list */}
         <div
           ref={listRef}
-          className="flex-1 overflow-y-auto font-mono text-xs bg-x-surface-2"
+          className="flex-1 overflow-y-auto font-mono text-xs"
+          style={{
+            backgroundColor: colors.background, color: colors.foreground,
+            '--x-ink': colors.foreground, '--x-ink-secondary': colors.foreground,
+            '--x-muted': colors.foreground, '--x-faint': colors.foreground,
+            '--x-accent': colors.blue, '--x-accent-ink': colors.foreground, '--x-good': colors.green,
+            '--x-tint': colors.selectionBackground, '--x-hover': 'color-mix(in srgb, currentColor 8%, transparent)',
+          }}
         >
           {lines.map((line, idx) => {
             const isSel = selected.has(idx)

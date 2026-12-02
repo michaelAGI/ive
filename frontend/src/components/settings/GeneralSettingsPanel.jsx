@@ -1,3 +1,4 @@
+import TerminalThemeSetting from './TerminalThemeSetting'
 import HelpDetails from '../ui/HelpDetails'
 import { DesktopUpdateSettings } from './DesktopUpdates'
 import { useState, useEffect } from 'react'
@@ -184,6 +185,8 @@ export default function GeneralSettingsPanel() {
             </div>
             <ThemeToggle />
           </div>
+
+          <TerminalThemeSetting />
 
           <div className="border-t border-x-line-subtle" />
 

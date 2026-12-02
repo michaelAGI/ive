@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { X, RotateCcw, MessageSquareQuote, Copy, Clipboard, Mic, MicOff, Send, Shield, ShieldAlert, Clock, AlertCircle, Search } from 'lucide-react'
+import { X, RotateCcw, MessageSquareQuote, Copy, Clipboard, Mic, MicOff, Send, Shield, ShieldAlert, Clock, AlertCircle, Search, Palette } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import useStore from '../../state/store'
 import { terminalWriters, terminalControls, startedSessions, pendingPtyStarts } from '../../lib/terminalWriters'
@@ -18,7 +18,9 @@ import { getMessageMarkers, getCliCapability, getPermissionModesForCli } from '.
 import { sendTerminalCommand, cancelQueuedCommand } from '../../lib/terminal'
 import { api } from '../../lib/api'
 import { getSessionStatusMeta, hasSessionStarted, getSessionDisplayStatus, isShellSession, getShellStatusMeta } from '../../lib/sessionStatus'
-import { getTheme, subscribeTheme } from '../../lib/theme'
+import { useT } from '../../lib/i18n'
+import '../../lib/i18n/shell'
+import { ANSI_KEYS, useTerminalColors } from '../../lib/terminalTheme'
 import useEscapeToClose from '../../hooks/useEscapeToClose'
 import TerminalFindBar from '../find/TerminalFindBar'
 import { applyStickyCtrl, clampPhoneFont, readPhoneFont, writePhoneFont } from '../../lib/phoneKeys'
@@ -51,105 +53,6 @@ function attachWebgl(term) {
   }
   addon.onContextLoss(release)
   return release
-}
-
-// ── xterm fallback theme — resolved Xirp values are applied below ───────────
-// xterm can't read CSS custom properties, so the token values are mirrored
-// here and swapped live via subscribeTheme. Keep the resolved values in step
-// with src/index.css.
-const XTERM_THEMES = {
-  dark: {
-    background: '#07090E',
-    foreground: '#EEF1F8',
-    cursor: '#8B7CFF',
-    cursorAccent: '#07090E',
-    selectionBackground: 'rgba(139, 124, 255, 0.3)',
-    black: '#151824',
-    red: '#FF6B7A',
-    green: '#2FD4AE',
-    yellow: '#F5B544',
-    blue: '#7FB8FF',
-    magenta: '#B3A6FF',
-    cyan: '#5CC8FF',
-    white: '#EEF1F8',
-    brightBlack: '#8A93A6',
-    brightRed: '#FF8F9B',
-    brightGreen: '#5FE0BD',
-    brightYellow: '#FFD07A',
-    brightBlue: '#A3CCFF',
-    brightMagenta: '#CBC2FF',
-    brightCyan: '#8FDBFF',
-    brightWhite: '#FAFBFE',
-  },
-  light: {
-    background: '#F8FAFD',
-    foreground: '#1F2937',
-    cursor: '#5648DE',
-    cursorAccent: '#F8FAFD',
-    selectionBackground: 'rgba(86, 72, 222, 0.22)',
-    black: '#1F2937',
-    red: '#D92D20',
-    green: '#0E7A63',
-    yellow: '#A15C07',
-    blue: '#1D5FD6',
-    magenta: '#6244D8',
-    cyan: '#0C7AA8',
-    white: '#E3E7EE',
-    brightBlack: '#697586',
-    brightRed: '#F04438',
-    brightGreen: '#17A683',
-    brightYellow: '#C77B0A',
-    brightBlue: '#4487E8',
-    brightMagenta: '#7E64E8',
-    brightCyan: '#2596BE',
-    brightWhite: '#F5F7FA',
-  },
-}
-function cssColor(name, fallback) {
-  if (typeof document === 'undefined') return fallback
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  return value || fallback
-}
-
-// xterm needs resolved colors rather than CSS var() strings. Read the Xirp
-// tokens at mount/theme-change time so the terminal follows the app palette.
-const xtermTheme = (theme) => {
-  const dark = theme === 'dark'
-  const bg = cssColor('--x-surface-2', dark ? '#0B0B0D' : '#EBEDEF')
-  const surface = cssColor('--x-surface', dark ? '#17171A' : '#FFFFFF')
-  const ink = cssColor('--x-ink', dark ? '#EDEDE9' : '#15171A')
-  const muted = cssColor('--x-muted', dark ? '#A3A39E' : '#4A4F55')
-  const accent = cssColor('--x-accent', dark ? '#5B8CFF' : '#1647FF')
-  const danger = cssColor('--x-danger', dark ? '#F2545B' : '#A82F1B')
-  const warning = cssColor('--x-warning', dark ? '#E5B86B' : '#925A10')
-  const link = cssColor('--x-link', dark ? '#8AAEFF' : '#0E36C7')
-  const good = cssColor('--x-good', dark ? '#7DCE82' : '#087A4B')
-  const themeColors = XTERM_THEMES[theme] || XTERM_THEMES.light
-  return {
-    ...themeColors,
-    background: bg,
-    foreground: ink,
-    cursor: accent,
-    cursorAccent: bg,
-    selectionBackground: cssColor('--x-tint', dark ? '#1B2744' : '#EDF1FF'),
-    selectionForeground: ink,
-    black: surface,
-    red: danger,
-    green: good,
-    yellow: warning,
-    blue: link,
-    magenta: link,
-    cyan: link,
-    white: ink,
-    brightBlack: muted,
-    brightRed: danger,
-    brightGreen: good,
-    brightYellow: warning,
-    brightBlue: link,
-    brightMagenta: link,
-    brightCyan: link,
-    brightWhite: ink,
-  }
 }
 
 // ── Message-start markers ────────────────────────────────────────────────
@@ -244,6 +147,10 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
   const [phoneScrolledBack, setPhoneScrolledBack] = useState(false)
   const phoneLiveRef = useRef(null)
   const termRef = useRef(null)
+  const colors = useTerminalColors()
+  useLayoutEffect(() => {
+    if (termRef.current) termRef.current.options.theme = colors
+  }, [colors])
   // Applies a change of placement (tile, drawer, full view) to this
   // terminal: fit to the new box, resize the PTY (set up below).
   const applyLevelRef = useRef(null)
@@ -483,7 +390,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
     if (!el) return
 
     const term = new Terminal({
-      theme: xtermTheme(getTheme()),
+      theme: colors,
       fontFamily: "'SF Mono', 'Fira Code', Menlo, monospace",
       fontSize: BASE_FONT_SIZE,
       lineHeight: 1.2,
@@ -498,12 +405,6 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
     term.open(el)
     const releaseWebgl = attachWebgl(term)
     termRef.current = term
-    // All terminal modes subscribe, including newly started and read-only
-    // sessions. Their text palette must follow the surrounding surface.
-    const unsubscribeTheme = subscribeTheme((theme) => {
-      try { term.options.theme = xtermTheme(theme) } catch { /* disposed */ }
-    })
-
     // ── Jump to previous/next "message start" in scrollback ────────────────
     // Scans the active xterm buffer (scrollback + viewport) for lines whose
     // first non-whitespace, non-box-drawing char is a message marker for the
@@ -540,24 +441,15 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       }
     }
 
-    // ── Color palette for cell extraction ──────────────────────────
-    // Derived from the same XTERM_THEMES the terminal renders with, in ANSI
-    // index order, so extracted colors always match what's on screen — in
-    // either theme.
-    const palette16 = () => {
-      const t = xtermTheme(getTheme())
-      return [
-        t.black, t.red, t.green, t.yellow, t.blue, t.magenta, t.cyan, t.white,
-        t.brightBlack, t.brightRed, t.brightGreen, t.brightYellow, t.brightBlue, t.brightMagenta, t.brightCyan, t.brightWhite,
-      ]
-    }
     const cellColor = (cell) => {
       try {
-        const mode = cell.getFgColorMode()
-        if (mode === 0) return null // default
+        if (cell.isFgDefault()) return null // default
         const c = cell.getFgColor()
-        if (mode === 1 || mode === 2) return palette16()[c] || null // palette 16 / 256 (fallback for 16-255)
-        if (mode === 3) { // RGB
+        if (cell.isFgPalette()) {
+          const index = cell.isBold() && c < 8 ? c + 8 : c
+          return term.options.theme[ANSI_KEYS[index]] || null
+        }
+        if (cell.isFgRGB()) {
           return '#' + ((c >> 16) & 0xFF).toString(16).padStart(2, '0')
             + ((c >> 8) & 0xFF).toString(16).padStart(2, '0')
             + (c & 0xFF).toString(16).padStart(2, '0')
@@ -1816,7 +1708,6 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
         revealDisp.dispose()
         if (revealFrame !== null) cancelAnimationFrame(revealFrame)
         cancelPlacement()
-        unsubscribeTheme()
         termRef.current = null
         terminalWriters.delete(sessionId)
         terminalControls.delete(sessionId)
@@ -1897,7 +1788,6 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
         revealDisp.dispose()
         if (revealFrame !== null) cancelAnimationFrame(revealFrame)
         cancelPlacement()
-        unsubscribeTheme()
         termRef.current = null
         terminalWriters.delete(sessionId)
         terminalControls.delete(sessionId)
@@ -1940,7 +1830,6 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       revealDisp.dispose()
       if (revealFrame !== null) cancelAnimationFrame(revealFrame)
       cancelPlacement()
-      unsubscribeTheme()
       termRef.current = null
       terminalWriters.delete(sessionId)
       terminalControls.delete(sessionId)
@@ -2120,12 +2009,11 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
           sideways; where the screen is taller than the box (viewer, tiny
           box) the wrapper scrolls the entire .xterm element from OUTSIDE. */}
       <div className="flex-1 flex flex-col relative" style={{ minHeight: 0 }}>
-        <div className={`flex-1 bg-x-surface-2${phone ? ' ive-phone-terminal' : ''}`} data-phone-terminal={phone ? sessionId : undefined} data-terminal-session={sessionId} style={{ overflowX: 'hidden', overflowY: 'auto', minHeight: 0, minWidth: 0 }}>
+        <div className={`flex-1${phone ? ' ive-phone-terminal' : ''}`} data-phone-terminal={phone ? sessionId : undefined} data-terminal-session={sessionId} style={{ backgroundColor: colors.background, overflowX: 'hidden', overflowY: 'auto', minHeight: 0, minWidth: 0 }}>
           {/* Clip xterm's off-screen input helper to the sized host. Its stale
               cursor position must not enlarge the wrapper's scroll range. */}
           <div
             ref={containerRef}
-            className="bg-x-surface-2"
             style={{ padding: '4px 6px', minHeight: '100%', overflow: 'hidden' }}
             onDragOver={handleDragOver}
             onDrop={handleDrop}
@@ -2353,6 +2241,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
 // ── Terminal right-click context menu ────────────────────────────────
 function TerminalContextMenu({ x, y, onCopy, onPaste, onAnnotate, onFind, onClose }) {
   const menuRef = useRef(null)
+  const t = useT()
 
   useEffect(() => {
     const handler = () => onClose()
@@ -2392,12 +2281,17 @@ function TerminalContextMenu({ x, y, onCopy, onPaste, onAnnotate, onFind, onClos
     }
   }, [])
 
+  const openColors = () => {
+    onClose()
+    window.dispatchEvent(new CustomEvent('open-panel', { detail: 'general-settings' }))
+  }
   const items = [
     { icon: Copy, label: 'Copy', shortcut: '⌘C', action: onCopy },
     { icon: Clipboard, label: 'Paste', shortcut: '⌘V', action: onPaste },
     null, // divider
     { icon: MessageSquareQuote, label: 'Annotate Output', shortcut: '⌘⇧A', action: onAnnotate },
     { icon: Search, label: 'Find in Terminal', shortcut: formatKeyCombo(useStore.getState().keybindings?.search), action: onFind },
+    { icon: Palette, label: t('terminalColors.title') + '…', action: openColors },
   ]
 
   return (

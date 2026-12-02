@@ -1,0 +1,94 @@
+// Run against the built UI: npm run build && node tests/terminal-colors.mjs
+import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium, webkit } from 'playwright'
+import { createTourFixture } from './interactive-onboarding-fixture.mjs'
+
+const engine = process.env.IVE_QA_BROWSER || 'chromium'
+const browser = await (engine === 'webkit' ? webkit : chromium).launch()
+const out = process.env.IVE_SHOT_DIR
+if (out) await mkdir(out, { recursive: true })
+try {
+  const f = await createTourFixture(browser, {
+    width: 1280, height: 900, settings: { product_tour_version: '2' },
+    workspaces: [{ id: 'w', name: 'Website', path: '/isolated/website' }],
+    sessions: ['s', 't'].map(id => ({ id, workspace_id: 'w', name: 'Session ' + id, cli_type: 'claude',
+      model: 'sonnet', status: 'idle', pty_alive: true, session_type: 'worker', tags: [] })),
+    storage: { 'ive.experience-mode.v1': { mode: 'dev', provider: 'claude' },
+      'ive.operator-desk': { activeWorkspaceId: 'w', activeSessionId: 's', openTabs: ['s', 't'], showHome: false } },
+  })
+  const p = f.page
+  const screen = p.locator('[data-terminal-session="s"] .xterm-screen')
+  const select = p.getByLabel('Terminal colors', { exact: true })
+  const verifyBackground = async (rgb) => {
+    await p.waitForFunction(expected => {
+      const viewports = [...document.querySelectorAll('[data-terminal-session] .xterm-viewport')]
+      return viewports.length === 2 && viewports.every(viewport =>
+        [viewport, viewport.closest('[data-terminal-session]')].every(node => getComputedStyle(node).backgroundColor === expected))
+    }, rgb)
+  }
+  // Ask the renderer via the terminal protocol. This also covers WebGL, where
+  // foreground and ANSI colors are painted into a canvas without styled spans.
+  async function verifyRenderer(code, color) {
+    const start = f.data.pty.length
+    f.controls.emit({ type: 'output', session_id: 's', data: '\x1b]' + code + ';?\x07' })
+    const expected = 'rgb:' + color.match(/../g).map(pair => pair + pair).join('/')
+    for (let i = 0; i < 80; i++) {
+      if (f.data.pty.slice(start).some(frame => frame.action === 'input' && frame.session_id === 's' && frame.data.toLowerCase().includes(expected))) return
+      await delay(50)
+    }
+    assert.fail('Renderer did not report ' + expected + ' for OSC ' + code)
+  }
+  await p.goto('http://ive-guide.test/#session-s')
+  await p.locator('.ive-header').getByRole('button', { name: /^Terminal(?: \(.+\))?$/ }).click()
+  await screen.waitFor()
+  const original = await screen.elementHandle()
+  await screen.click({ button: 'right', position: { x: 45, y: 30 } })
+  await p.getByRole('menuitem', { name: 'Terminal colors…' }).click()
+  await select.waitFor()
+  assert.equal(await select.inputValue(), 'app')
+  const countStarts = () => f.data.pty.filter(x => ['start_pty', 'resume_pty', 'stop'].includes(x.action)).length
+  const before = countStarts()
+  await select.selectOption('Homebrew')
+  await verifyBackground('rgb(0, 0, 0)')
+  await verifyRenderer('10', '28fe14')
+  await verifyRenderer('12', '38fe27')
+  await p.getByRole('button', { name: 'Switch to dark theme' }).click()
+  await verifyBackground('rgb(0, 0, 0)')
+  await select.selectOption('custom')
+  await p.getByLabel('Background', { exact: true }).fill('#161b22')
+  await p.getByText('ANSI colors', { exact: true }).click()
+  await p.getByLabel('Red', { exact: true }).fill('#e57695')
+  await verifyBackground('rgb(22, 27, 34)')
+  await verifyRenderer('4;1', 'e57695')
+  assert.equal(countStarts(), before, 'Recoloring keeps existing PTYs attached')
+  assert(await original.evaluate(el => el.isConnected), 'Same xterm screen survives all changes')
+  await p.getByText('ANSI colors', { exact: true }).click()
+  if (out) await p.screenshot({ path: join(out, engine + '-desktop.png') })
+  await select.selectOption('Novel')
+  await verifyBackground('rgb(223, 219, 195)')
+  await select.selectOption('custom')
+  assert.equal(await p.getByLabel('Background', { exact: true }).inputValue(), '#161b22')
+  await p.reload()
+  await verifyBackground('rgb(22, 27, 34)')
+  await verifyRenderer('4;1', 'e57695')
+  await p.getByRole('button', { name: 'Settings', exact: true }).first().click()
+  await p.locator('[data-settings-nav="general-settings"]').click()
+  await p.setViewportSize({ width: 800, height: 740 })
+  if (out) await p.screenshot({ path: join(out, engine + '-narrow.png') })
+  await select.selectOption('app')
+  const appBackground = () => p.locator('[data-terminal-theme-setting] [role=img]').evaluate(el => getComputedStyle(el).backgroundColor)
+  const light = await appBackground()
+  await verifyBackground(light)
+  await p.getByRole('button', { name: 'Switch to dark theme' }).click()
+  const dark = await appBackground()
+  assert.notEqual(dark, light)
+  await verifyBackground(dark)
+  assert.deepEqual(f.errors, [])
+  await f.context.close()
+  console.log(engine + ': live settings, renderer colors, two terminals, reload and follow-IVE passed')
+} finally {
+  await browser.close()
+}
