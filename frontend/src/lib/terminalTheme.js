@@ -26,6 +26,11 @@ function profile(background, foreground, cursor, selectionBackground, ansi) {
 }
 
 const PRESETS = {
+  // Clear Dark base colors with the pastel accents visible in the Codex TUI.
+  'Codex · Clear Dark': profile('#212734', '#e6e6e6', '#929292', '#334e5e', [
+    '#35424c', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#dee5eb',
+    '#757982', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#f0f0f0',
+  ]),
   Pro: profile('#000000', '#f4f4f4', '#606060', '#525252', darkAnsi),
   Homebrew: profile('#000000', '#28fe14', '#38fe27', '#0c2eee', darkAnsi),
   Novel: profile('#dfdbc3', '#4d2f2d', '#3a2322', '#878563', lightAnsi),

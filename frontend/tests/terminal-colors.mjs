@@ -51,6 +51,24 @@ try {
   assert.equal(await select.inputValue(), 'app')
   const countStarts = () => f.data.pty.filter(x => ['start_pty', 'resume_pty', 'stop'].includes(x.action)).length
   const before = countStarts()
+  await select.selectOption('Codex · Clear Dark')
+  await verifyBackground('rgb(33, 39, 52)')
+  await verifyRenderer('10', 'e6e6e6')
+  await verifyRenderer('12', '929292')
+  await verifyRenderer('4;1', 'f38ba8')
+  await verifyRenderer('4;2', 'a6e3a1')
+  await verifyRenderer('4;4', '89b4fa')
+  await verifyRenderer('4;9', 'f38ba8')
+  if (out) {
+    await p.screenshot({ path: join(out, engine + '-clear-dark.png') })
+    await p.getByRole('button', { name: 'Close settings' }).click()
+    f.controls.emit({ type: 'output', session_id: 's',
+      data: '\r\n\x1b[1;31mRelease ready\x1b[0m  \x1b[34mDetails\x1b[0m\r\n\x1b[32mChecks passed\x1b[0m\r\n' })
+    await verifyRenderer('4;4', '89b4fa')
+    await screen.screenshot({ path: join(out, engine + '-clear-dark-terminal.png') })
+    await screen.click({ button: 'right', position: { x: 45, y: 30 } })
+    await p.getByRole('menuitem', { name: 'Terminal colors…' }).click()
+  }
   await select.selectOption('Homebrew')
   await verifyBackground('rgb(0, 0, 0)')
   await verifyRenderer('10', '28fe14')
