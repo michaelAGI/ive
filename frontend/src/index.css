@@ -213,6 +213,34 @@ html[data-terminal-profile] {
   --color-amber-400: var(--x-warning);
   --color-yellow-500: var(--x-warning);
   --color-orange-400: color-mix(in srgb, var(--x-warning), var(--x-danger));
+  /* Code viewer (syntaxHighlightPrism.js), tag chips (tokens.js) and error
+     lines use the terminal's ANSI colors as well. The fixed pastels drop to
+     about 1.2:1 on light profiles such as Novel. */
+  --color-purple-400: var(--x-magenta);
+  --color-pink-400: var(--x-magenta);
+  --color-violet-300: var(--x-magenta);
+  --color-violet-500: var(--x-magenta);
+  --color-cyan-300: var(--x-cyan);
+  --color-cyan-500: var(--x-cyan);
+  --color-teal-300: var(--x-cyan);
+  --color-sky-200: var(--x-accent);
+  --color-sky-300: var(--x-accent);
+  --color-yellow-300: var(--x-warning);
+  --color-amber-300: var(--x-warning);
+  --color-amber-500: var(--x-warning);
+  --color-orange-300: color-mix(in srgb, var(--x-warning), var(--x-danger));
+  --color-emerald-300: var(--x-good);
+  --color-emerald-400: var(--x-good);
+  --color-emerald-500: var(--x-good);
+  --color-rose-300: var(--x-danger);
+  --color-rose-400: var(--x-danger);
+  --color-red-300: var(--x-danger);
+  --color-red-400: var(--x-danger);
+  --color-red-500: var(--x-danger);
+  --color-red-600: var(--x-danger);
+  --color-zinc-400: var(--x-muted);
+  --color-zinc-500: var(--x-faint);
+  --color-zinc-600: var(--x-faint);
 }
 
 @theme {
