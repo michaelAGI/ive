@@ -27,6 +27,8 @@ test('Side chat stays independent, supports multiple projects and recovers its c
     localStorage.setItem('cc-pwa-install-dismissed-v1', '1')
     localStorage.setItem('ive_client_name', 'Side chat test')
     localStorage.setItem('cc-soundEnabled', '0')
+    // The side chat button belongs to Dev mode; new installs open in Chat mode.
+    localStorage.setItem('ive.experience-mode.v1', JSON.stringify({ mode: 'dev' }))
   })
   await context.routeWebSocket('**/ws', (socket) => socket.onMessage(() => {}))
   const workspaces = [
