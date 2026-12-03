@@ -74,6 +74,10 @@ test('Side chat stays independent, supports multiple projects and recovers its c
   await chatToggle.click()
   const panel = page.getByRole('complementary', { name: 'Side chat' })
   await panel.getByRole('button', { name: /Claude Code/ }).waitFor()
+  assert.deepEqual(await panel.getByRole('heading').allTextContents(), ['Chat with Claude'])
+  assert.equal(await panel.getByRole('log').innerText(), '', 'The empty conversation has no starter questions')
+  assert.equal(await panel.getByText(/IVE guide|Enter to send/i).count(), 0)
+  await panel.locator('header > [data-provider-logo="claude"] img').waitFor()
   const mainBox = await page.locator('main').boundingBox(), panelBox = await panel.boundingBox()
   assert(mainBox.x + mainBox.width <= panelBox.x + 1, 'Desktop chat is beside the main workspace')
   const input = panel.getByLabel('Ask a side question')
@@ -91,6 +95,7 @@ test('Side chat stays independent, supports multiple projects and recovers its c
 
   await page.evaluate(async () => {
     const { default: store } = await import('/src/state/store.js')
+    store.getState().setActiveWorkspace('frontend')
     // Toasts only show for sessions the store knows (stale ids are hidden).
     store.getState().loadSessions([{ id: 'unrelated-session', workspace_id: 'frontend', name: 'Main session', cli_type: 'claude', status: 'idle', pty_alive: false }])
     store.getState().addNotification({ type: 'auth_failed', sessionId: 'unrelated-session', cli: 'claude', message: 'A main session needs login.' })
@@ -102,9 +107,10 @@ test('Side chat stays independent, supports multiple projects and recovers its c
   await panel.getByRole('button', { name: /Claude Code/ }).click({ trial: true })
   await page.screenshot({ path: '/tmp/ive-sidechat-desktop.png' })
 
-  await panel.getByRole('button', { name: 'Add project' }).click()
-  await page.getByRole('searchbox', { name: 'What would you like to work on?' }).fill('project')
-  await page.getByRole('button', { name: /Customer website Project/ }).click()
+  const includeProject = panel.getByRole('button', { name: 'Include Customer website' })
+  await includeProject.click()
+  await panel.getByRole('button', { name: 'Remove Customer website from side chat' }).waitFor()
+  assert.equal(await includeProject.count(), 0)
   await panel.getByRole('button', { name: 'Add project' }).click()
   await page.getByRole('searchbox', { name: 'What would you like to work on?' }).fill('project')
   await page.getByRole('button', { name: /Billing service Project/ }).click()

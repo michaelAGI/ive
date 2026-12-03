@@ -1,7 +1,7 @@
 import ProviderLogo from '../ui/ProviderLogo'
 import ReplyPending from './ReplyPending'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp, ChevronDown, Copy, FolderPlus, MessageCircle, Plus, Square, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, Copy, FolderPlus, Plus, Square, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import useStore from '../../state/store'
@@ -256,8 +256,8 @@ export default function SideChat({ open, onClose, onNavigate, sessionId = null, 
     <aside id="ive-sidechat" className="ive-sidechat" hidden={!open} aria-label="Side chat" style={viewportHeight ? { '--ive-sidechat-height': `${viewportHeight}px` } : undefined}
       onKeyDown={(event) => { if (event.key === 'Escape' && !showProjects) { event.stopPropagation(); close() } }}>
       <header className="ive-sidechat-header">
-        <span className="ive-sidechat-mark"><ProviderLogo provider={cli} className="w-5 h-5 shrink-0" /></span>
-        <div className="min-w-0 flex-1"><h2>{sessionId ? 'Ask on the side' : `Chat with ${cli === 'codex' ? 'Codex' : 'Claude'}`}</h2><p>{sessionId ? 'Your main task keeps going.' : 'Ask anything. No session or project needed.'}</p></div>
+        <ProviderLogo provider={cli} className="w-5 h-5 shrink-0" />
+        <h2 className="min-w-0 flex-1">{sessionId ? 'Ask on the side' : `Chat with ${cli === 'codex' ? 'Codex' : 'Claude'}`}</h2>
         <button type="button" className="ive-sidechat-icon" aria-label="New side chat" title="New chat" disabled={!!pending} onClick={newChat}><Plus size={18} /></button>
         <button type="button" className="ive-sidechat-icon" aria-label="Close side chat" onClick={close}><X size={18} /></button>
       </header>
@@ -291,25 +291,20 @@ export default function SideChat({ open, onClose, onNavigate, sessionId = null, 
           <button type="button" className="ive-sidechat-link" onClick={() => onNavigate('accounts')}>Manage accounts</button>
         </div>}
         <div className="ive-sidechat-projects">
-          <span className="ive-sidechat-chip is-guide">IVE guide</span>
           {projects.map((project) => <span className="ive-sidechat-chip" key={project.path} title={project.path}>
             <span>{project.name}</span><button type="button" disabled={!!pending} aria-label={`Remove ${project.name} from side chat`} onClick={() => setProjects((current) => current.filter((item) => item.path !== project.path))}><X size={12} /></button>
           </span>)}
           <button type="button" className="ive-sidechat-add" disabled={!!pending || projects.length >= 6} onClick={() => setShowProjects(true)}><FolderPlus size={13} /> Add project</button>
+          {messages.length === 0 && currentProject && !projects.some((project) => project.path === currentProject.path) && (
+            <button type="button" className="ive-sidechat-add" disabled={!!pending || projects.length >= 6} onClick={() => addProject(currentProject)}>
+              <FolderPlus size={13} /> Include {currentProject.name}
+            </button>
+          )}
         </div>
         {projects.length > 0 && <p className="ive-sidechat-context-note">Project overviews & README excerpts · {projects.length}/6 folders</p>}
       </div>
 
       <div ref={scroll} className="ive-sidechat-scroll" role="log" aria-label="Side chat conversation" aria-live="polite">
-        {messages.length === 0 && <div className="ive-sidechat-empty">
-          <span className="ive-sidechat-eyebrow">A QUESTION ON THE SIDE</span>
-          <h3>Keep your train<br />of thought.</h3>
-          <p>{sessionId ? 'Ask about the current task or project. This chat can explain and suggest; it does not change files or send instructions to your main agent.' : 'Find your way around IVE, untangle an idea, or ask something while your session keeps going.'}</p>
-          <div className="ive-sidechat-starters">
-            {(sessionId ? ['Why are we taking this approach?', 'What should I check before accepting the result?', 'Explain the latest change in simple terms.'] : ['Where can I change the model?', 'Can I work across several project folders?', 'What’s the difference between a task and a session?']).map((question) => <button type="button" key={question} onClick={() => { setDraft(question); input.current?.focus() }}>{question}<span>↗</span></button>)}
-          </div>
-          {currentProject && !projects.some((project) => project.path === currentProject.path) && <button type="button" className="ive-sidechat-link mt-4" onClick={() => addProject(currentProject)}><FolderPlus size={14} /> Include {currentProject.name}</button>}
-        </div>}
         {messages.map((message) => <article key={message.id} className={`ive-sidechat-message is-${message.role}`}>
           <div className="ive-sidechat-message-label"><span>{message.role === 'user' ? 'You' : message.cli === 'codex' ? 'Codex' : 'Claude'}</span>
             {message.role === 'assistant' && <button type="button" aria-label="Copy answer" onClick={async () => {
@@ -351,7 +346,6 @@ export default function SideChat({ open, onClose, onNavigate, sessionId = null, 
           {pending && <button type="button" className="ive-sidechat-stop" aria-label="Stop side chat answer" title="Stop answer" disabled={stopping} onClick={stop}><Square size={12} fill="currentColor" /></button>}
           <button type="submit" className="ive-sidechat-send" aria-label={pending ? 'Queue follow-up' : 'Send side question'} disabled={!draft.trim() || !provider?.installed || full}><ArrowUp size={18} /></button>
         </div>
-        <p>{pending ? 'Enter queues it · sends when the answer is done' : 'Enter to send · Shift+Enter for a new line'}</p>
       </form>
     </aside>
     {showProjects && <WorkspacePicker forContext onClose={() => setShowProjects(false)} onSelect={addProject} />}
