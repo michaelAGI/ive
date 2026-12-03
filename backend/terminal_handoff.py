@@ -48,7 +48,8 @@ CLAUDE_FLAGS = {"--dangerously-skip-permissions": False, "--allow-dangerously-sk
                 "--model": True, "--permission-mode": True}
 CODEX_FLAGS = {"--dangerously-bypass-approvals-and-sandbox": False, "--search": False,
                "--approve-for-me": False, "-m": True, "--model": True, "-s": True, "--sandbox": True,
-               "-a": True, "--ask-for-approval": True, "-p": True, "--profile": True}
+               "-a": True, "--ask-for-approval": True, "-p": True, "--profile": True,
+               "-C": True, "--cd": True}
 CODEX_ALIASES = {"--yolo": "--dangerously-bypass-approvals-and-sandbox"}
 
 
@@ -84,6 +85,8 @@ class Terminal:
     session_id: Optional[str] = None
     command: Optional[str] = None   # how the agent resumes; None for a shell
     busy_with: str = ""
+    working: bool = False           # its agent is in the middle of a turn
+    choose: bool = False            # Codex will ask which conversation to continue
     nested_shells: tuple[int, ...] = field(default_factory=tuple)   # innermost first
     # Every process the scan vetted on this tty, with its start time: ending
     # signals only these, and only while they are still the same processes.
@@ -94,7 +97,7 @@ class Terminal:
         label = AGENTS.get(self.kind) or ("Shell" if self.kind == "shell" else self.busy_with)
         return {"id": self.id, "app": self.app, "cwd": self.cwd, "folder": folder,
                 "kind": self.kind, "label": label, "movable": self.movable,
-                "reason": self.reason, "tty": self.tty}
+                "reason": self.reason, "tty": self.tty, "choose": self.choose}
 
 
 # ─── Reading the process table ──────────────────────────────────────────
@@ -199,7 +202,9 @@ _sysctl: Optional[Callable] = None
 _argmax = 0
 
 
-def _sysctl_argv(pids: list[int]) -> Optional[dict[int, tuple[str, ...]]]:
+def _sysctl_procargs(pids: list[int], env_names: Iterable[str] = ()) -> Optional[dict[int, tuple[tuple[str, ...], dict[str, str]]]]:
+    """argv, and the named environment variables, of each process the kernel
+    lets this user read (its own)."""
     global _sysctl, _argmax
     if _sysctl is None:
         try:
@@ -213,7 +218,8 @@ def _sysctl_argv(pids: list[int]) -> Optional[dict[int, tuple[str, ...]]]:
         if function((ctypes.c_int * 2)(_CTL_KERN, _KERN_ARGMAX), 2, ctypes.byref(value), ctypes.byref(size), None, 0):
             return None
         _sysctl, _argmax = function, value.value
-    found: dict[int, tuple[str, ...]] = {}
+    wanted = {name.encode() for name in env_names}
+    found: dict[int, tuple[tuple[str, ...], dict[str, str]]] = {}
     buffer = ctypes.create_string_buffer(_argmax)
     for pid in pids:
         size = ctypes.c_size_t(_argmax)
@@ -225,8 +231,21 @@ def _sysctl_argv(pids: list[int]) -> Optional[dict[int, tuple[str, ...]]]:
         argc = int.from_bytes(data[:4], "little")
         rest = data[4:]
         rest = rest[rest.find(b"\0"):].lstrip(b"\0")          # skip the executable path
-        found[pid] = tuple(os.fsdecode(item) for item in rest.split(b"\0")[:argc])
+        items = rest.split(b"\0")
+        env: dict[str, str] = {}
+        for item in items[argc:] if wanted else ():
+            if not item:
+                break                                         # the environment ends here
+            name, _, value = item.partition(b"=")
+            if name in wanted:
+                env[name.decode()] = os.fsdecode(value)
+        found[pid] = (tuple(os.fsdecode(item) for item in items[:argc]), env)
     return found
+
+
+def _sysctl_argv(pids: list[int]) -> Optional[dict[int, tuple[str, ...]]]:
+    found = _sysctl_procargs(pids)
+    return None if found is None else {pid: argv for pid, (argv, _) in found.items()}
 
 
 class System:
@@ -252,6 +271,12 @@ class System:
         if found is not None:
             return found
         return parse_lsof_cwd(_run(["lsof", "-w", "-a", "-d", "cwd", "-Fn", "-p", ",".join(map(str, pids))]))
+
+    def env(self, pids: Iterable[int], names: Iterable[str]) -> dict[int, dict[str, str]]:
+        """The named environment variables each process was started with."""
+        pids = sorted(set(pids))
+        found = _sysctl_procargs(pids, names) if pids else None
+        return {pid: env for pid, (_, env) in (found or {}).items()}
 
     def home(self) -> Path:
         return Path.home()
@@ -286,11 +311,30 @@ def agent_kind(proc: Proc) -> Optional[str]:
     return kind
 
 
-def claude_session(proc: Proc, home: Path) -> Optional[dict]:
+# Where an agent keeps its conversations, if it was started with its own place
+# for them (a second account, a work profile).
+AGENT_HOME_ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+AGENT_HOME_DEFAULT = {"claude": ".claude", "codex": ".codex"}
+
+
+def agent_home(kind: str, home: Path, env: Optional[dict[str, str]] = None) -> Path:
+    custom = (env or {}).get(AGENT_HOME_ENV[kind])
+    return Path(custom).expanduser() if custom else home / AGENT_HOME_DEFAULT[kind]
+
+
+def _home_assignment(kind: str, home: Path, env: Optional[dict[str, str]]) -> dict[str, str]:
+    """The variable the resumed agent needs to find the same conversations."""
+    custom = (env or {}).get(AGENT_HOME_ENV[kind])
+    if not custom or Path(custom).expanduser() == home / AGENT_HOME_DEFAULT[kind]:
+        return {}
+    return {AGENT_HOME_ENV[kind]: custom}
+
+
+def claude_session(proc: Proc, home: Path, *, config_dir: Optional[Path] = None) -> Optional[dict]:
     # Claude Code records every running process in ~/.claude/sessions/<pid>.json,
     # with its conversation and whether a turn is under way ("busy").
     try:
-        data = json.loads((home / ".claude" / "sessions" / f"{proc.pid}.json").read_text())
+        data = json.loads(((config_dir or home / ".claude") / "sessions" / f"{proc.pid}.json").read_text())
     except (OSError, ValueError):
         return None
     sid = data.get("sessionId") if isinstance(data, dict) else None
@@ -315,61 +359,163 @@ def claude_session_id(proc: Proc, home: Path) -> Optional[str]:
     return info["id"] if info else None
 
 
-def claude_has_transcript(session_id: str, home: Path) -> bool:
+def claude_has_transcript(session_id: str, home: Path, *, config_dir: Optional[Path] = None) -> bool:
     # A conversation nobody typed into yet has no transcript, and cannot be resumed.
-    return any((home / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
+    return any(((config_dir or home / ".claude") / "projects").glob(f"*/{session_id}.jsonl"))
 
 
-def _codex_rollouts_since(home: Path, since: float) -> list[tuple[str, str, Path]]:
-    """(id, cwd, path) of every rollout written to since `since`, of any day:
-    resuming an old conversation inside Codex appends to that old file."""
+@dataclass(frozen=True)
+class Rollout:
+    """One Codex conversation on disk."""
+    id: str
+    cwd: str
+    begun: float
+    modified: float
+    path: Path
+
+
+# The first line of a rollout never changes: (id, cwd, begun), or False for a
+# conversation no Codex window shows.
+_rollout_meta: dict[str, object] = {}
+
+
+def _read_rollout_meta(path: Path):
+    try:
+        with path.open() as handle:
+            meta = json.loads(handle.readline()).get("payload") or {}
+        begun = datetime.fromisoformat(str(meta.get("timestamp", "")).replace("Z", "+00:00")).timestamp()
+    except (OSError, ValueError, AttributeError):
+        return None                                   # being written: read it again next time
+    sid = str(meta.get("id") or "")
+    if not UUID_RE.match(sid):
+        return False
+    # Helpers a conversation spawned, one-shot runs and the desktop app's
+    # conversations are not what a Codex window in a terminal shows.
+    if isinstance(meta.get("source"), dict) or meta.get("parent_thread_id") or meta.get("source") == "exec":
+        return False
+    originator = str(meta.get("originator") or "")
+    if originator and ("exec" in originator or not any(mark in originator for mark in ("tui", "cli"))):
+        return False
+    return sid, str(meta.get("cwd") or ""), begun
+
+
+def _codex_rollouts(codex_home: Path, since: float) -> list[Rollout]:
+    """The terminal conversations written to since `since`, of any day:
+    resuming an old conversation inside Codex appends to its old file."""
     found = []
-    for rollout in (home / ".codex" / "sessions").glob("*/*/*/rollout-*.jsonl"):
+    for path in (codex_home / "sessions").glob("*/*/*/rollout-*.jsonl"):
         try:
-            if rollout.stat().st_mtime < since:
-                continue
-            with rollout.open() as handle:
-                meta = json.loads(handle.readline()).get("payload") or {}
-        except (OSError, ValueError, AttributeError):
+            modified = path.stat().st_mtime
+        except OSError:
             continue
-        sid = str(meta.get("id") or "")
-        if UUID_RE.match(sid):
-            found.append((sid, str(meta.get("cwd") or ""), rollout))
+        if modified < since:
+            continue
+        meta = _rollout_meta.get(str(path))
+        if meta is None:
+            meta = _read_rollout_meta(path)
+            if meta is not None:
+                _rollout_meta[str(path)] = meta
+        if meta:
+            found.append(Rollout(meta[0], meta[1], meta[2], modified, path))
     return found
 
 
-def codex_session(proc: Proc, cwd: str, home: Path, *, others_here: int = 0) -> Optional[tuple[str, Optional[Path]]]:
-    """The conversation a Codex process shows, or None when that is not certain.
+def _same_folder(one: str, other: str) -> bool:
+    return bool(one) and bool(other) and (one == other or os.path.realpath(one) == os.path.realpath(other))
+
+
+def codex_folder(args: Iterable[str], cwd: str) -> str:
+    """The folder a Codex works in: where it was started, or `-C <folder>`."""
+    tokens = list(args)
+    for index, token in enumerate(tokens[1:], start=1):
+        if token == "--" or (not token.startswith("-") and token not in ("resume", "fork")):
+            break
+        name, has_inline, inline = token.partition("=")
+        if name in ("-C", "--cd"):
+            value = inline if has_inline else (tokens[index + 1] if index + 1 < len(tokens) else "")
+            return os.path.normpath(os.path.join(cwd, os.path.expanduser(value))) if value else cwd
+    return cwd
+
+
+def _codex_named(args: Iterable[str]) -> Optional[str]:
+    """The conversation named on the command line: `codex resume <id>`."""
+    tokens = list(args)
+    if "resume" not in tokens:
+        return None
+    index = tokens.index("resume") + 1
+    while index < len(tokens):
+        token = tokens[index]
+        if UUID_RE.match(token):
+            return token
+        if not token.startswith("-"):
+            return None
+        name = CODEX_ALIASES.get(token.partition("=")[0], token.partition("=")[0])
+        index += 2 if CODEX_FLAGS.get(name) and "=" not in token else 1
+    return None
+
+
+# Codex creates a conversation as it starts (the file follows with the first
+# message, carrying that time): measured 1 to 3 seconds after the process.
+_CODEX_START_WINDOW = (-2.0, 15.0)
+
+
+def _begun_with(rollout: Rollout, proc: Proc) -> bool:
+    return _CODEX_START_WINDOW[0] <= rollout.begun - proc.started <= _CODEX_START_WINDOW[1]
+
+
+def codex_conversation(proc: Proc, cwd: str, codex_home: Path, *, peers: Iterable[Proc] = (),
+                       claimed: Iterable[str] = ()) -> tuple[str, Optional[str], bool]:
+    """Which conversation a Codex window shows: (state, id, working).
 
     Codex writes its rollouts from a shared app server, so no open file ties a
-    rollout to one Codex process. It is the one rollout of this folder written
-    to since the process started; any doubt (another Codex in the folder, /new
-    or /resume inside Codex, two rollouts) means IVE does not guess.
+    rollout to one Codex process. What does tie them: a conversation is created
+    as its Codex starts, or it is named on the command line. So with several
+    Codex in one folder, each conversation begun with another one's start, or
+    named by it, is that one's. What is left decides:
+
+    - "certain": exactly this window's conversation, nothing unexplained.
+    - "fresh": nothing was typed here yet; Codex starts again.
+    - "choose": a conversation was begun or resumed inside some Codex (/new,
+      /resume, /fork), or two started together: IVE does not guess, Codex's own
+      list asks which one to continue.
     """
-    args = list(proc.args)
-    named = None
-    if "resume" in args:
-        for token in args[args.index("resume") + 1:]:
-            if UUID_RE.match(token):
-                named = token
-                break
-            if not token.startswith("-"):
-                break
-    touched = [(sid, path) for sid, folder, path in _codex_rollouts_since(home, proc.started - 2) if folder == cwd]
-    if named:
-        if any(sid != named for sid, _ in touched):
-            return None
-        path = next((path for sid, path in touched if sid == named), None) or next(
-            iter((home / ".codex" / "sessions").glob(f"*/*/*/rollout-*{named}.jsonl")), None)
-        return named, path
-    if others_here or len(touched) != 1:
-        return None
-    return touched[0]
-
-
-def codex_session_id(proc: Proc, cwd: str, home: Path) -> Optional[str]:
-    found = codex_session(proc, cwd, home)
-    return found[0] if found else None
+    peers = list(peers)
+    named = _codex_named(proc.args)
+    resumed = named or any(word in proc.args[1:] for word in ("resume", "fork"))
+    elsewhere = set(claimed) | {peer_named for peer in peers if (peer_named := _codex_named(peer.args))}
+    mine: list[Rollout] = []
+    unknown: list[Rollout] = []
+    named_rollout: Optional[Rollout] = None
+    for rollout in _codex_rollouts(codex_home, proc.started + _CODEX_START_WINDOW[0]):
+        if rollout.id != named and not _same_folder(rollout.cwd, cwd):
+            continue
+        if rollout.id == named:
+            named_rollout = rollout
+        elif rollout.id in elsewhere:
+            continue
+        else:
+            by_me = not resumed and _begun_with(rollout, proc)
+            by_peer = any(not _codex_named(peer.args) and _begun_with(rollout, peer) for peer in peers)
+            if by_me and not by_peer:
+                mine.append(rollout)
+            elif not by_peer or by_me:
+                unknown.append(rollout)
+    if named and named_rollout is None:
+        # Not written to since the start: look it up where this Codex keeps its
+        # conversations. Not there at all (another installation): Codex's list decides.
+        path = next(iter((codex_home / "sessions").glob(f"*/*/*/rollout-*{named}.jsonl")), None)
+        if path is not None:
+            named_rollout = Rollout(named, cwd, 0.0, 0.0, path)
+    candidates = [*mine, *unknown, *([named_rollout] if named_rollout else [])]
+    working = any(codex_working(rollout.path) for rollout in candidates)
+    if not unknown and not (named and named_rollout is None):
+        if named_rollout:
+            return "certain", named, working
+        if not resumed and len(mine) == 1:
+            return "certain", mine[0].id, working
+        if not resumed and not mine:
+            return "fresh", None, False
+    return "choose", None, working
 
 
 def codex_working(rollout: Optional[Path]) -> bool:
@@ -412,14 +558,28 @@ def _carried_flags(args: Iterable[str], allowed: dict[str, bool], aliases: dict[
     return kept
 
 
-def start_command(kind: str, original_args: Iterable[str] = ()) -> str:
+def _command(parts: list[str], env: Optional[dict[str, str]]) -> str:
+    assignments = [f"{name}={shlex.quote(value)}" for name, value in (env or {}).items()]
+    return " ".join([*assignments, shlex.join(parts)])
+
+
+def start_command(kind: str, original_args: Iterable[str] = (), env: Optional[dict[str, str]] = None) -> str:
     """The agent started afresh, with the flags it ran with."""
     if kind == "claude":
-        return shlex.join(["claude", *_carried_flags(original_args, CLAUDE_FLAGS)])
+        return _command(["claude", *_carried_flags(original_args, CLAUDE_FLAGS)], env)
+    if kind == "codex":
+        return _command(["codex", *_carried_flags(original_args, CODEX_FLAGS, CODEX_ALIASES)], env)
     raise ValueError(f"cannot start {kind}")
 
 
-def resume_command(kind: str, session_id: str, original_args: Iterable[str] = ()) -> str:
+def choose_command(original_args: Iterable[str] = (), env: Optional[dict[str, str]] = None) -> str:
+    """Codex's own list of this folder's conversations: the user picks one."""
+    flags = _carried_flags(original_args, CODEX_FLAGS, CODEX_ALIASES, subcommands=("resume", "fork"))
+    return _command(["codex", "resume", *flags], env)
+
+
+def resume_command(kind: str, session_id: str, original_args: Iterable[str] = (),
+                   env: Optional[dict[str, str]] = None) -> str:
     if not UUID_RE.match(session_id or ""):
         raise ValueError("not a session id")
     if kind == "claude":
@@ -429,7 +589,7 @@ def resume_command(kind: str, session_id: str, original_args: Iterable[str] = ()
                  session_id]
     else:
         raise ValueError(f"cannot resume {kind}")
-    return shlex.join(parts)
+    return _command(parts, env)
 
 
 # ─── Finding terminals ──────────────────────────────────────────────────
@@ -482,15 +642,27 @@ def _ive_wrapper(proc: Proc, args: tuple[str, ...]) -> bool:
     return proc.name in SHELLS and len(args) > 1 and bool(_IVE_WRAPPER.fullmatch(os.path.basename(args[1])))
 
 
-def _agent_cwds(procs: dict[int, Proc], system, kind: str, *, exclude: int) -> dict[int, str]:
-    """Folders of the other running `kind` agents, wherever they run."""
+def _system_env(system, pids: Iterable[int], names: Iterable[str]) -> dict[int, dict[str, str]]:
+    reader = getattr(system, "env", None)
+    return reader(pids, names) if reader else {}
+
+
+def _codex_peers(procs: dict[int, Proc], system, agent: Proc, folder: str, codex_home: Path) -> list[Proc]:
+    """The other Codex windows working in the same folder with the same
+    conversations, wherever they run (other terminals, IVE's own tabs)."""
     candidates = [p.pid for p in procs.values()
-                  if p.pid != exclude and p.uid == system.uid() and (p.name == kind or _is_runner(p.name))]
+                  if p.pid != agent.pid and p.uid == system.uid() and (p.name == "codex" or _is_runner(p.name))]
     if not candidates:
-        return {}
+        return []
     argv = system.args(candidates)
-    pids = [pid for pid in candidates if agent_kind(Proc(**{**procs[pid].__dict__, "args": argv.get(pid, ())})) == kind]
-    return system.cwds(pids)
+    others = [Proc(**{**procs[pid].__dict__, "args": argv.get(pid, ())}) for pid in candidates]
+    others = [p for p in others if agent_kind(p) == "codex"]
+    cwds = system.cwds([p.pid for p in others])
+    envs = _system_env(system, [p.pid for p in others], (AGENT_HOME_ENV["codex"],))
+    home = system.home()
+    return [p for p in others
+            if _same_folder(codex_folder(p.args, cwds.get(p.pid, "")), folder)
+            and agent_home("codex", home, envs.get(p.pid)) == codex_home]
 
 
 def _subtree(procs: dict[int, Proc], root: int) -> set[int]:
@@ -507,7 +679,8 @@ def _subtree(procs: dict[int, Proc], root: int) -> set[int]:
     return found
 
 
-def _describe(procs, tty_procs, shell, system, args_by_pid, cwd_by_pid, *, host: str) -> Terminal:
+def _describe(procs, tty_procs, shell, system, args_by_pid, cwd_by_pid, *, host: str,
+              claimed: Iterable[str] = ()) -> Terminal:
     tid = f"{shell.tty}:{shell.pid}"
     args = lambda proc: args_by_pid.get(proc.pid, ())          # noqa: E731
     with_args = lambda proc: Proc(**{**proc.__dict__, "args": args(proc)})   # noqa: E731
@@ -562,33 +735,44 @@ def _describe(procs, tty_procs, shell, system, args_by_pid, cwd_by_pid, *, host:
     kind = agent_kind(agent)
     agent_cwd = cwd_by_pid.get(agent.pid) or cwd
     base["cwd"] = agent_cwd
+    base["agent_pid"] = agent.pid
     home = system.home()
+    env = _system_env(system, [agent.pid], (AGENT_HOME_ENV[kind],)).get(agent.pid, {})
+    place = agent_home(kind, home, env)                 # where this agent keeps its conversations
+    carried = _home_assignment(kind, home, env)
     if kind == "claude":
-        info = claude_session(agent, home)
-        session_id, working = (info["id"], info["working"]) if info else (None, False)
-    else:
-        others_here = sum(1 for pid, folder in _agent_cwds(procs, system, "codex", exclude=agent.pid).items()
-                          if folder == agent_cwd)
-        found = codex_session(agent, agent_cwd, home, others_here=others_here)
-        session_id, working = (found[0], codex_working(found[1])) if found else (None, False)
-    if not session_id:
-        return Terminal(**base, kind=kind, movable=False, agent_pid=agent.pid,
-                        reason=f"IVE cannot tell which {AGENTS[kind]} conversation this is")
+        info = claude_session(agent, home, config_dir=place)
+        if not info:
+            return Terminal(**base, kind=kind, movable=False,
+                            reason="IVE cannot tell which Claude Code conversation this is")
+        if info["working"]:
+            # Ending it now would cut the turn off halfway.
+            return Terminal(**base, kind=kind, movable=False, session_id=info["id"], working=True,
+                            reason="Claude Code is still working")
+        resumed = any(arg in ("--resume", "-r", "--continue", "-c") for arg in agent.args[1:])
+        if not resumed and not claude_has_transcript(info["id"], home, config_dir=place):
+            # Nothing typed yet: there is no conversation to resume, so it starts afresh.
+            return Terminal(**base, kind=kind, movable=True, command=start_command(kind, agent.args, carried))
+        return Terminal(**base, kind=kind, movable=True, session_id=info["id"],
+                        command=resume_command(kind, info["id"], agent.args, carried))
+    folder = codex_folder(agent.args, agent_cwd)
+    peers = _codex_peers(procs, system, agent, folder, place)
+    state, session_id, working = codex_conversation(agent, folder, place, peers=peers, claimed=claimed)
     if working:
-        # Ending it now would cut the turn off halfway.
-        return Terminal(**base, kind=kind, movable=False, agent_pid=agent.pid, session_id=session_id,
-                        reason=f"{AGENTS[kind]} is still working")
-    resumed = any(arg in ("--resume", "-r", "--continue", "-c") for arg in agent.args[1:])
-    if kind == "claude" and not resumed and not claude_has_transcript(session_id, home):
-        # Nothing typed yet: there is no conversation to resume, so it starts afresh.
-        return Terminal(**base, kind=kind, movable=True, agent_pid=agent.pid, session_id=None,
-                        command=start_command(kind, agent.args))
-    return Terminal(**base, kind=kind, movable=True, agent_pid=agent.pid, session_id=session_id,
-                    command=resume_command(kind, session_id, agent.args))
+        reason = "Codex is still working" if state == "certain" else "Codex may still be working here"
+        return Terminal(**base, kind=kind, movable=False, session_id=session_id, working=True, reason=reason)
+    if state == "certain":
+        return Terminal(**base, kind=kind, movable=True, session_id=session_id,
+                        command=resume_command(kind, session_id, agent.args, carried))
+    if state == "fresh":
+        return Terminal(**base, kind=kind, movable=True, command=start_command(kind, agent.args, carried))
+    return Terminal(**base, kind=kind, movable=True, choose=True, command=choose_command(agent.args, carried))
 
 
-def list_terminals(system: System | None = None, *, exclude_under: Iterable[int] = ()) -> list[Terminal]:
-    """Terminals outside IVE, newest first."""
+def list_terminals(system: System | None = None, *, exclude_under: Iterable[int] = (),
+                   claimed: Iterable[str] = ()) -> list[Terminal]:
+    """Terminals outside IVE, newest first. `claimed` names the Codex
+    conversations IVE's own sessions hold: they are nobody else's."""
     system = system or System()
     procs = system.processes()
     uid = system.uid()
@@ -615,12 +799,13 @@ def list_terminals(system: System | None = None, *, exclude_under: Iterable[int]
     pids = {p.pid for _, tty_procs, _ in found for p in tty_procs}
     args_by_pid = system.args(pids)
     cwd_by_pid = system.cwds(pids)
-    terminals = [_describe(procs, tty_procs, shell, system, args_by_pid, cwd_by_pid, host=host)
+    claimed = frozenset(claimed)
+    terminals = [_describe(procs, tty_procs, shell, system, args_by_pid, cwd_by_pid, host=host, claimed=claimed)
                  for shell, tty_procs, host in sorted(found, key=lambda item: -item[0].started)]
     return terminals
 
 
-def inspect_pid(shell_pid: int, system: System | None = None) -> Optional[Terminal]:
+def inspect_pid(shell_pid: int, system: System | None = None, *, claimed: Iterable[str] = ()) -> Optional[Terminal]:
     """The same description for one of IVE's own terminals (by its shell)."""
     system = system or System()
     procs = system.processes()
@@ -633,23 +818,75 @@ def inspect_pid(shell_pid: int, system: System | None = None) -> Optional[Termin
         return Terminal(id=f"{shell.tty}:{shell.pid}", tty=shell.tty, shell_pid=shell.pid, app="IVE", cwd="",
                         kind="busy", movable=False, busy_with=shell.name, reason=f"{shell.name} is running here")
     pids = [p.pid for p in tty_procs]
-    return _describe(procs, tty_procs, shell, system, system.args(pids), system.cwds(pids), host="IVE")
+    return _describe(procs, tty_procs, shell, system, system.args(pids), system.cwds(pids), host="IVE",
+                     claimed=frozenset(claimed))
 
 
 # ─── Where a pulled-in terminal starts ──────────────────────────────────
 # The new IVE terminal belongs to the project that holds the folder, but its
-# shell starts once in the folder the terminal had outside.
+# first shell starts in the folder the terminal had outside and, if an agent
+# ran there, continues it. That is written down before the terminal outside is
+# ended, so a move interrupted halfway (IVE quit, the window reloaded) still
+# finishes the next time the tab's shell starts.
 
-_start_dirs: dict[str, str] = {}
-
-
-def remember_start_dir(session_id: str, folder: str) -> None:
-    if os.path.isdir(folder):
-        _start_dirs[session_id] = folder
+_ARRIVAL_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
 
-def take_start_dir(session_id: str) -> Optional[str]:
-    return _start_dirs.pop(session_id, None)
+def _arrival_path(folder: Path, session_id: str) -> Optional[Path]:
+    return folder / f"arrival-{session_id}.json" if _ARRIVAL_ID.fullmatch(session_id or "") else None
+
+
+def remember_arrival(folder: Path, session_id: str, terminal: Terminal) -> None:
+    """Before the terminal outside ends: where it was and how it continues."""
+    path = _arrival_path(folder, session_id)
+    if path is None:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    entry = {"cwd": terminal.cwd, "command": terminal.command, "ended": False,
+             "pid": terminal.agent_pid, "started": terminal.vetted.get(terminal.agent_pid or -1)}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(entry, handle)
+
+
+def confirm_arrival(folder: Path, session_id: str) -> None:
+    """The terminal outside has ended: its agent may continue here."""
+    path = _arrival_path(folder, session_id)
+    entry = arrival(folder, session_id)
+    if path is None or entry is None:
+        return
+    entry["ended"] = True
+    path.write_text(json.dumps(entry))
+
+
+def arrival(folder: Path, session_id: str) -> Optional[dict]:
+    path = _arrival_path(folder, session_id)
+    try:
+        entry = json.loads(path.read_text()) if path else None
+    except (OSError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def arrival_command(entry: dict) -> Optional[str]:
+    """The command to continue with, once it is certain the agent outside is
+    gone. While that process still runs the move never happened: None."""
+    command = entry.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    if entry.get("ended"):
+        return command
+    pid, started = entry.get("pid"), entry.get("started")
+    if isinstance(pid, int) and _alive(pid, started if isinstance(started, (int, float)) else None):
+        return None
+    return command
+
+
+def forget_arrival(folder: Path, session_id: str) -> None:
+    path = _arrival_path(folder, session_id)
+    if path is not None:
+        path.unlink(missing_ok=True)
 
 
 # ─── Ending a terminal ──────────────────────────────────────────────────
@@ -749,7 +986,7 @@ def refusal(terminal: Terminal, *, again: str) -> str:
     reason = terminal.reason or "This terminal cannot move"
     if terminal.kind == "busy":
         return f"{reason}. Stop it first, then {again} again."
-    if terminal.agent_pid and terminal.session_id:
+    if terminal.working:
         return f"{reason}. Try again when it is done."
     return f"{reason}."
 
@@ -801,26 +1038,78 @@ def close_terminal_tab(app: str, tty: str) -> None:
 # ─── Opening a terminal outside ─────────────────────────────────────────
 
 def command_file(folder: Path, cwd: str, command: Optional[str], title: str) -> Path:
-    """A self-deleting .command file: Terminal runs it in a new window."""
+    """A self-deleting .command file: Terminal runs it in a new window. It
+    reports into `<file>.ack` (see await_start) that it ran, and if the
+    command ended, with which status."""
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     # A file Terminal never ran (it can carry an account's key) does not stay.
-    for stale in folder.glob("ive-handoff-*.command"):
+    for stale in (*folder.glob("ive-handoff-*.command"), *folder.glob("ive-handoff-*.ack")):
         try:
             if time.time() - stale.stat().st_mtime > 120:
                 stale.unlink()
         except OSError:
             pass
-    lines = ["#!/bin/sh", 'rm -f -- "$0"', f"cd -- {shlex.quote(cwd)} || exit 1",
-             f"printf '\\033]0;%s\\007' {shlex.quote(title)}", "clear"]
-    if command:
-        lines.append(command)
-    lines.append('exec "${SHELL:-/bin/zsh}" -l')
     path = folder / f"ive-handoff-{os.urandom(6).hex()}.command"
+    ack = shlex.quote(str(ack_file(path)))
+    lines = ["#!/bin/sh", 'rm -f -- "$0"',
+             f"cd -- {shlex.quote(cwd)} || {{ printf 'failed\\n' > {ack}; exit 1; }}",
+             f"printf '\\033]0;%s\\007' {shlex.quote(title)}", "clear",
+             f"printf 'started\\n' > {ack}"]
+    if command:
+        # Only while IVE still waits for the answer: later the file is gone.
+        lines += [command, "ive_status=$?", f"[ -f {ack} ] && printf 'exited %s\\n' \"$ive_status\" >> {ack}"]
+    lines.append('exec "${SHELL:-/bin/zsh}" -l')
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
     with os.fdopen(fd, "w") as handle:
         handle.write("\n".join(lines) + "\n")
     return path
+
+
+def ack_file(path: Path) -> Path:
+    return path.with_suffix(".ack")
+
+
+def await_start(path: Path, *, has_command: bool, wait: float = 20.0, settle: float = 3.0) -> Optional[str]:
+    """Wait until Terminal has run the command file. None when it started and,
+    with a command, that command was still running `settle` seconds later;
+    otherwise what went wrong ("not started", "folder" or "exited <status>")."""
+    ack = ack_file(path)
+    deadline = time.monotonic() + wait
+    while not ack.exists():
+        if time.monotonic() >= deadline:
+            try:
+                path.unlink()                     # Terminal never ran it: take it back
+                return "not started"
+            except FileNotFoundError:
+                pass                              # it runs this very moment
+            grace = time.monotonic() + 3
+            while not ack.exists() and time.monotonic() < grace:
+                time.sleep(0.1)
+            if not ack.exists():
+                return "not started"
+            break
+        time.sleep(0.1)
+
+    def report() -> str:
+        try:
+            return ack.read_text()
+        except OSError:
+            return ""
+
+    try:
+        if report().startswith("failed"):
+            return "folder"
+        until = time.monotonic() + (settle if has_command else 0)
+        while True:
+            ended = re.search(r"exited (\d+)", report())
+            if ended:
+                return f"exited {ended.group(1)}"
+            if time.monotonic() >= until:
+                return None
+            time.sleep(0.1)
+    finally:
+        ack.unlink(missing_ok=True)
 
 
 def open_in_terminal(path: Path, opener: Callable[[list[str]], object] | None = None) -> None:

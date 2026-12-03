@@ -267,8 +267,11 @@ class ShellCreateTests(unittest.IsolatedAsyncioTestCase):
 
 class ShellStartTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_runs_login_shell_without_agent_assembly(self):
+        typed = []
         pty = SimpleNamespace(start_session=AsyncMock(), is_alive=lambda sid: True,
-                              get_shell_activity=lambda sid: "idle")
+                              get_shell_activity=lambda sid: "idle",
+                              write=lambda sid, data: typed.append((sid, data)) or True)
+        handoff = Path(self.enterContext(tempfile.TemporaryDirectory())) / "handoff"
         broadcast = AsyncMock()
         started = []
         cache = {}
@@ -277,10 +280,11 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
         # (never the agent identity), see test_terminal_agent.IdentityTests.
         identity = shell_session.terminal_identity_env("s1", "proof", "http://127.0.0.1:5111")
         server = server_objects(
-            "_start_shell_pty", "_autostart_session_pty",
-            os=os, pty_mgr=pty, broadcast=broadcast, _shell_session=shell_session,
+            "_start_shell_pty", "_autostart_session_pty", "_finish_arrival",
+            os=os, time=time, pty_mgr=pty, broadcast=broadcast, _shell_session=shell_session,
+            _handoff_dir=lambda: handoff, _arrivals_running=set(),
             _terminal_identity_env=lambda sid: dict(identity, **{shell_session.TERMINAL_ID_ENV: sid}),
-            capture_proc=SimpleNamespace(clear_buffer=lambda sid: None),
+            capture_proc=SimpleNamespace(clear_buffer=lambda sid: None, get_buffer=lambda sid, lines: "max@mac shop % "),
             _session_cli_type_cache=cache, _pty_start_time=start_times,
             mark_pty_started=lambda sid, mode: (started.append((sid, mode)), start_times.__setitem__(sid, 1)),
             _mark_session_pty_started=AsyncMock(),
@@ -310,13 +314,38 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
         # A terminal pulled in from outside IVE starts in that terminal's folder,
         # once; the next start of the same session is back in the project.
         import terminal_handoff
-        with tempfile.TemporaryDirectory() as moved:
-            terminal_handoff.remember_start_dir("s1", moved)
+
+        async def start():
             pty.start_session.reset_mock()
             with patch.dict(os.environ, {"SHELL": "/bin/sh"}):
                 await server._autostart_session_pty("s1", cols=100, rows=30)
-            self.assertEqual(pty.start_session.await_args[0][1], moved)
-        self.assertIsNone(terminal_handoff.take_start_dir("s1"))
+            for _ in range(60):                       # the command is typed once the prompt is quiet
+                if not terminal_handoff.arrival(handoff, "s1"):
+                    break
+                await asyncio.sleep(0.1)
+            return pty.start_session.await_args[0][1]
+
+        self.assertEqual(typed, [])
+        with tempfile.TemporaryDirectory() as moved:
+            moved_terminal = terminal_handoff.Terminal(
+                id="ttys010:201", tty="ttys010", shell_pid=201, app="Terminal", cwd=moved, kind="claude", movable=True,
+                agent_pid=None, command="claude --resume 2916a032-e62c-43f3-9f8a-76c97e6742d2")
+            # The backend continues the agent itself: no window has to be there to type it.
+            terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+            terminal_handoff.confirm_arrival(handoff, "s1")
+            self.assertEqual(await start(), moved)
+            self.assertEqual(typed, [("s1", b"claude --resume 2916a032-e62c-43f3-9f8a-76c97e6742d2\r")])
+            self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+            # Once: the next shell of the same tab is back in the project, and types nothing.
+            self.assertEqual(await start(), tempfile.gettempdir())
+            self.assertEqual(len(typed), 1)
+            # A move that never happened (IVE quit before the agent outside was ended, and it
+            # still runs): nothing is typed, and the record goes.
+            moved_terminal.agent_pid = os.getpid()
+            terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+            await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"), patience=0.3)
+            self.assertEqual(len(typed), 1)
+            self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
         broadcast.assert_awaited_with({"session_id": "s1", "type": "status", "status": "idle",
                                       "agentState": "idle", "terminal_activity": "idle", "pty_alive": True})
 

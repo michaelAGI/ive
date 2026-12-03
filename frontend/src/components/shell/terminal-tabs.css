@@ -15,6 +15,8 @@
 .ive-terminal-tab:hover { color: var(--x-ink); background: var(--x-hover); }
 .ive-terminal-tabs > button { margin-left: 5px; flex-shrink: 0; }
 .ive-terminal-tab.is-dragging.is-leaving { opacity: 1; background: color-mix(in srgb, var(--x-accent) 12%, transparent); color: var(--x-accent-ink); }
+/* On its way to Terminal: IVE waits for Terminal to confirm before the tab goes. */
+.ive-terminal-tab.is-going-out { background: color-mix(in srgb, var(--x-accent) 12%, transparent); color: var(--x-accent-ink); cursor: progress; }
 .ive-tab-leaving { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 8px; font: 500 12px/1.4 var(--font-sans); color: var(--x-accent-ink); white-space: nowrap; }
 
 /* Terminals outside IVE: a list under the tab bar's button, rows drag into the bar. */

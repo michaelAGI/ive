@@ -74,6 +74,8 @@ export default function TerminalTabs() {
   // Terminals outside IVE that can come in keep the bar (and its door) visible.
   useEffect(() => watchOutsideTerminals(), [])
   const outsideReady = useOutsideTerminals((s) => s.terminals.some((item) => item.movable))
+  const goingOut = useOutsideTerminals((s) => s.leaving)
+  const goingOutId = tabs.find((session) => goingOut[session.id])?.id
   // One open chat is the common case: the conversation starts right under the
   // header, like a chat app. The bar appears for terminals and once a second
   // tab is open (the sidebar and Command-1..9 still switch sessions).
@@ -88,7 +90,7 @@ export default function TerminalTabs() {
           const shortcut = index < 9 ? formatKeyCombo(getTabSwitchCombo(String(index + 1))) : ''
           const combo = index < 9 ? getTabSwitchCombo(String(index + 1)) : null
           return <div key={session.id}
-            className={`ive-terminal-tab${selected ? ' is-active' : ''}${dragId === session.id ? ' is-dragging' : ''}${leaving === session.id ? ' is-leaving' : ''}${drop?.id === session.id && dragId !== session.id ? ` is-drop-${drop.position}` : ''}`}
+            className={`ive-terminal-tab${selected ? ' is-active' : ''}${dragId === session.id ? ' is-dragging' : ''}${leaving === session.id ? ' is-leaving' : ''}${goingOut[session.id] ? ' is-going-out' : ''}${drop?.id === session.id && dragId !== session.id ? ` is-drop-${drop.position}` : ''}`}
             role="presentation">
             <button type="button" role="tab" data-tab-id={session.id} data-chrome-button
               ref={session.id === activeId ? activeRef : null} aria-selected={selected}
@@ -172,7 +174,12 @@ export default function TerminalTabs() {
           </div>
         })}
       </div>
-      {leaving && <div className="ive-tab-leaving" role="status"><SquareArrowOutUpRight size={14} aria-hidden="true" />{t('moves.releaseOut')}</div>}
+      {(leaving || goingOutId) && (
+        <div className="ive-tab-leaving" role="status">
+          <SquareArrowOutUpRight size={14} aria-hidden="true" />
+          {leaving ? t('moves.releaseOut') : t('moves.movingOut', { name: sessions[goingOutId]?.name || t('moves.terminal') })}
+        </div>
+      )}
       <OutsideTerminals targetAt={targetAt} onTarget={setDrop} />
       <NewTerminalButton compact />
     </div>

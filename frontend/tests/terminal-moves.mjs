@@ -42,8 +42,11 @@ try {
       listed = listed.filter((item) => item.id !== body.id)
       await route.fulfill({ status: 201, json: { session, command: `claude --resume ${CLAUDE}`, kind: 'claude', app: 'Terminal' } })
     })
-    await p.route('**/api/sessions/*/hand-out', (route) => {
+    let handOutDelay = 0
+    await p.route('**/api/sessions/*/hand-out', async (route) => {
       calls.push(['hand-out', route.request().url().split('/').at(-2)])
+      // The backend answers once Terminal has confirmed (a few seconds for an agent).
+      if (handOutDelay) await new Promise((resolve) => setTimeout(resolve, handOutDelay))
       return route.fulfill(handOut)
     })
     await p.goto('http://ive-guide.test/#session-s1')
@@ -118,10 +121,10 @@ try {
     assert.deepEqual(calls, [['adopt', 'ttys010:201']])
     assert.deepEqual(await tabNames(), ['web', 'Terminal', 'Build'], 'the new tab lands where it was dropped')
     assert.equal(await p.locator('[role="tab"][aria-selected="true"]').innerText().then((text) => text.split('\n')[0].trim()), 'web')
-    // The conversation resumes in the new terminal once its prompt is drawn.
-    const typed = async () => f.data.pty.filter((item) => item.action === 'input' && item.session_id === 's3').map((item) => item.data)
-    for (let wait = 0; wait < 100 && !(await typed()).length; wait++) await p.waitForTimeout(100)
-    assert.deepEqual(await typed(), [`claude --resume ${CLAUDE}\r`])
+    // The backend runs the resume command in the new shell itself (it survives
+    // a reload): the browser types nothing, or the command would run twice.
+    await p.waitForTimeout(1500)
+    assert.deepEqual(f.data.pty.filter((item) => item.action === 'input' && item.session_id === 's3'), [])
     await p.waitForFunction(() => document.querySelector('[data-outside-terminals]')?.getAttribute('aria-label') === 'Terminals outside IVE')
 
     // Drag the Build tab out of the window: it continues in Terminal.
@@ -135,8 +138,17 @@ try {
     // The leaving tab is marked, not faded like a reorder drag.
     await p.waitForFunction(() => getComputedStyle(document.querySelector('.ive-terminal-tab.is-leaving')).opacity === '1')
     await shot(p, `hand-out-drag-${tag}`)
+    handOutDelay = 900
     await p.mouse.up()
+    // While Terminal confirms, the tab stays and says where it is going.
+    await p.getByRole('status').filter({ hasText: 'Opening “Build” in Terminal…' }).waitFor()
+    assert.equal(await p.locator('.ive-terminal-tab.is-going-out').count(), 1)
+    assert.deepEqual(await tabNames(), ['web', 'Terminal', 'Build'])
+    await shot(p, `hand-out-pending-${tag}`)
     await p.getByText('“Build” continues in Terminal with its conversation.').waitFor()
+    handOutDelay = 0
+    assert.equal(await p.locator('.ive-terminal-tab.is-going-out').count(), 0)
+    assert.equal(await p.getByRole('status').filter({ hasText: 'in Terminal…' }).count(), 0)
     assert.deepEqual(calls.at(-1), ['hand-out', 's2'])
     assert.deepEqual(await tabNames(), ['web', 'Terminal'])
 
@@ -183,6 +195,34 @@ try {
     assert.deepEqual(f.errors, [])
     await f.context.close()
     console.log(`ok ${engine} ${tag}`)
+  }
+
+  // Several Codex in one folder and a conversation IVE cannot tell apart: it
+  // still comes in, and Codex's own list asks which conversation continues.
+  {
+    const f = await createTourFixture(browser, { theme: 'light', width: 1280, height: 800, settings: { product_tour_version: '2' },
+      workspaces: [{ id: 'w', name: 'Shop', path: '/Users/max/Projekte/shop' }], sessions: [shell('s1', 'Terminal')],
+      storage: { 'ive.experience-mode.v1': { mode: 'dev' }, 'ive.operator-desk': { activeWorkspaceId: 'w', activeSessionId: 's1', openTabs: ['s1'] } } })
+    const codex = { id: 'ttys012:401', app: 'Terminal', cwd: '/Users/max/Projekte/shop', folder: 'shop', kind: 'codex', label: 'Codex', movable: true, reason: '', tty: 'ttys012', choose: true }
+    let listed = [codex]
+    await f.page.route('**/api/terminals/outside', (route) => route.fulfill({ json: { terminals: listed } }))
+    await f.page.route('**/api/terminals/outside/adopt', async (route) => {
+      const session = { ...shell('s9', 'shop'), quick: false }
+      f.data.sessions.push(session)
+      listed = []
+      await route.fulfill({ status: 201, json: { session, command: 'codex resume', kind: 'codex', app: 'Terminal', choose: true } })
+    })
+    await f.page.goto('http://ive-guide.test/#session-s1')
+    await f.page.locator('[data-outside-terminals]').click()
+    const row = f.page.getByRole('dialog', { name: 'Terminals outside IVE' }).locator('li', { hasText: 'Codex · shop' })
+    await row.getByText('Terminal · Codex asks which conversation to continue').waitFor()
+    await shot(f.page, 'codex-choose')
+    await row.getByRole('button', { name: 'Bring Codex in shop into IVE' }).click()
+    await f.page.getByRole('tablist', { name: 'Open terminals and sessions' }).getByRole('tab', { name: /^shop/ }).waitFor()
+    await f.page.getByText('Codex shows its conversations for this folder. Pick the one to continue.').waitFor()
+    assert.deepEqual(f.errors.filter((text) => !text.endsWith('due to access control checks.')), [])
+    await f.context.close()
+    console.log(`ok ${engine} codex choose`)
   }
 
   // No tab open at all: the bar still shows its door while a terminal outside can come in.

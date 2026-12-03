@@ -7,7 +7,7 @@ import { create } from 'zustand'
 import useStore from '../state/store'
 import { api } from './api'
 import { t } from './i18n'
-import { openShell, typeIntoShellWhenReady } from './shellSession'
+import { openShell } from './shellSession'
 import './i18n/terminalMoves'
 
 const POLL_MS = 4000
@@ -17,6 +17,7 @@ export const useOutsideTerminals = create((set, get) => ({
   terminals: [],
   loaded: false,
   moving: null,
+  leaving: {},            // tabs on their way to Terminal: { [sessionId]: true }
   async refresh() {
     try {
       const body = await api.listOutsideTerminals()
@@ -65,12 +66,9 @@ export async function pullInTerminal(terminal, { target = null } = {}) {
     if (!session?.id) throw new Error(t('moves.pullFailed'))
     openShell(session)
     if (target?.id && target.id !== session.id) useStore.getState().moveTab(session.id, target.id, target.position)
-    if (result.command) {
-      // If the new terminal never became ready, say how to continue by hand.
-      typeIntoShellWhenReady(session.id, result.command).then((typed) => {
-        if (!typed) notify({ type: 'warning', message: t('moves.typeFailed', { command: result.command }) })
-      })
-    }
+    // The backend runs the agent's resume command in the new tab's shell itself
+    // (it survives a reload). Say so when Codex will ask which conversation.
+    if (result.choose) notify({ type: 'info', message: t('moves.pickNotice') })
     useOutsideTerminals.setState((state) => ({ terminals: state.terminals.filter((item) => item.id !== terminal.id) }))
     return session
   } catch (error) {
@@ -90,6 +88,14 @@ export function handOutSession(sessionId) {
   if (handingOut.has(sessionId)) return handingOut.get(sessionId)
   const operation = (async () => {
     const session = useStore.getState().sessions[sessionId]
+    const setLeaving = (on) => useOutsideTerminals.setState((state) => {
+      const leaving = { ...state.leaving }
+      if (on) leaving[sessionId] = true
+      else delete leaving[sessionId]
+      return { leaving }
+    })
+    // IVE waits until Terminal really runs it (a few seconds for an agent).
+    setLeaving(true)
     try {
       const result = await api.handOutSession(sessionId)
       useStore.getState().setSessionArchived(sessionId, 1)
@@ -100,6 +106,8 @@ export function handOutSession(sessionId) {
     } catch (error) {
       notify({ type: 'warning', message: error?.message || t('moves.handOutFailed') })
       return false
+    } finally {
+      setLeaving(false)
     }
   })()
   handingOut.set(sessionId, operation)

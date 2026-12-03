@@ -19,7 +19,9 @@ registerDictionary('moves', {
     handOutFailed: 'The terminal could not move to Terminal.',
     pullFailed: 'The terminal could not move into IVE.',
     continueInTerminal: 'Continue in Terminal',
-    typeFailed: 'Run {command} in the new terminal to continue the conversation.',
+    movingOut: 'Opening “{name}” in Terminal…',
+    pick: 'Codex asks which conversation to continue',
+    pickNotice: 'Codex shows its conversations for this folder. Pick the one to continue.',
   },
   de: {
     title: 'Terminals außerhalb von IVE',
@@ -38,6 +40,8 @@ registerDictionary('moves', {
     handOutFailed: 'Das Terminal konnte nicht ins Terminal wechseln.',
     pullFailed: 'Das Terminal konnte nicht in IVE wechseln.',
     continueInTerminal: 'Im Terminal fortsetzen',
-    typeFailed: 'Führe {command} im neuen Terminal aus, um das Gespräch fortzusetzen.',
+    movingOut: '„{name}“ wird im Terminal geöffnet…',
+    pick: 'Codex fragt, welches Gespräch weitergeht',
+    pickNotice: 'Codex zeigt seine Gespräche für diesen Ordner. Wähl das aus, das weitergehen soll.',
   },
 })

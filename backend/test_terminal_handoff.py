@@ -40,10 +40,14 @@ def proc(pid, ppid, path, tty="??", pgid=None, tpgid=None, uid=501, started=NOW 
 
 
 class FakeSystem:
-    def __init__(self, procs, cwds, home, args=None):
+    def __init__(self, procs, cwds, home, args=None, env=None):
         self.procs = {p.pid: p for p in procs}
         self._cwds, self._home = cwds, home
         self._args = args or {p.pid: p.args for p in procs if p.args}
+        self._env = env or {}
+
+    def env(self, pids, names):
+        return {pid: {k: v for k, v in self._env.get(pid, {}).items() if k in names} for pid in pids}
 
     def processes(self):
         return {pid: th.Proc(**{**p.__dict__, "args": ()}) for pid, p in self.procs.items()}
@@ -80,8 +84,8 @@ class DetectionTests(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.project = str(self.home / "Projekte" / "shop")
 
-    def listed(self, rows, cwds, **kwargs):
-        return th.list_terminals(FakeSystem(rows, cwds, self.home), **kwargs)
+    def listed(self, rows, cwds, env=None, **kwargs):
+        return th.list_terminals(FakeSystem(rows, cwds, self.home, env=env), **kwargs)
 
     def claude_session(self, pid, sid=CLAUDE_ID, *, status="idle", transcript=True):
         folder = self.home / ".claude" / "sessions"
@@ -123,62 +127,153 @@ class DetectionTests(unittest.TestCase):
         [terminal] = self.listed(terminal_window("ttys011", 201, foreground=[claude]), {201: self.project})
         self.assertFalse(terminal.movable)
 
+    def rollout(self, sid, begun, mtime=None, *, cwd=None, home=None, **meta):
+        """A Codex conversation on disk; `begun` and `mtime` are epoch seconds."""
+        day = (home or self.home / ".codex") / "sessions" / time.strftime("%Y/%m/%d", time.gmtime(begun))
+        day.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(begun)) + ".000Z"
+        path = day / f"rollout-x-{sid}.jsonl"
+        path.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": sid, "cwd": cwd or self.project, "timestamp": stamp, **meta}}) + "\n")
+        mtime = time.time() if mtime is None else mtime
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def turn(self, path, kind, mtime=None):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        with path.open("a") as handle:
+            handle.write(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {"type": kind, "turn_id": "t1"}}) + "\n")
+        if mtime:
+            os.utime(path, (mtime, mtime))
+
     def test_codex_resume_keeps_the_id_and_maps_yolo(self):
         codex = proc(410, 201, "codex", pgid=410, args=("codex", "--yolo", "-m", "gpt-6-astra", "resume", CODEX_ID))
-        [terminal] = self.listed(terminal_window("ttys012", 201, foreground=[codex]), {201: self.project})
-        self.assertEqual(terminal.command,
-                         f"codex resume --dangerously-bypass-approvals-and-sandbox -m gpt-6-astra {CODEX_ID}")
+        window = terminal_window("ttys012", 201, foreground=[codex])
+        # A conversation this Codex does not have (another installation): its own list decides.
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertEqual((terminal.movable, terminal.choose, terminal.command),
+                         (True, True, "codex resume --dangerously-bypass-approvals-and-sandbox -m gpt-6-astra"))
+        self.rollout(CODEX_ID, NOW - 86400, NOW - 86400)                 # not written to since the start
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertEqual((terminal.choose, terminal.command),
+                         (False, f"codex resume --dangerously-bypass-approvals-and-sandbox -m gpt-6-astra {CODEX_ID}"))
+        # The id is found behind options that take a value.
+        self.assertEqual(th._codex_named(("codex", "resume", "-m", "gpt-6-astra", "--search", CODEX_ID)), CODEX_ID)
+        self.assertIsNone(th._codex_named(("codex", "resume", "the last one")))
 
     def test_a_fresh_codex_is_matched_to_the_rollout_it_writes(self):
         started = time.time() - 30
-        codex = proc(410, 201, "codex", pgid=410, started=started, args=("codex",))
-        day = self.home / ".codex" / "sessions" / time.strftime("%Y/%m/%d", time.localtime(started))
-        day.mkdir(parents=True)
-
-        def rollout(sid, cwd, begun, mtime):
-            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(begun)) + ".000Z"
-            path = day / f"rollout-x-{sid}.jsonl"
-            path.write_text(json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": cwd, "timestamp": stamp}}) + "\n")
-            os.utime(path, (mtime, mtime))
-
-        rollout("11111111-1111-4111-8111-111111111111", self.project, started - 3600, started - 600)  # older run
-        rollout("22222222-2222-4222-8222-222222222222", "/elsewhere", started + 1, time.time())       # other folder
-        rollout(CODEX_ID, self.project, started + 1, time.time() - 10)                               # this one
+        codex = proc(410, 201, "codex", pgid=410, started=started, args=("codex", "--yolo"))
         window = terminal_window("ttys012", 201, foreground=[codex])
+        # Nothing typed yet: no conversation exists, Codex simply starts again.
+        self.rollout("11111111-1111-4111-8111-111111111111", started - 3600, started - 600)      # an older run
         [terminal] = self.listed(window, {201: self.project})
-        self.assertEqual(terminal.session_id, CODEX_ID)
-        self.assertEqual(terminal.command, f"codex resume {CODEX_ID}")
+        self.assertEqual((terminal.movable, terminal.session_id, terminal.choose, terminal.command),
+                         (True, None, False, "codex --dangerously-bypass-approvals-and-sandbox"))
+        self.rollout("22222222-2222-4222-8222-222222222222", started + 1, cwd="/elsewhere")        # another folder
+        path = self.rollout(CODEX_ID, started + 1, time.time() - 10)                               # this one
+        # Helpers the conversation spawned and one-shot runs are no window's conversation.
+        self.rollout("66666666-6666-4666-8666-666666666661", started + 12, source={"subagent": {"other": "guardian"}})
+        self.rollout("66666666-6666-4666-8666-666666666662", started + 12, parent_thread_id=CODEX_ID)
+        self.rollout("66666666-6666-4666-8666-666666666663", started + 12, source="exec", originator="codex_exec")
+        self.rollout("66666666-6666-4666-8666-666666666664", started + 12, originator="codex_work_desktop")
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertEqual((terminal.session_id, terminal.command),
+                         (CODEX_ID, f"codex resume --dangerously-bypass-approvals-and-sandbox {CODEX_ID}"))
         # Mid-turn (a tool runs, an approval is open) nothing may be written for minutes:
         # the turn boundary in the rollout tells, not the file's age.
-        path = day / f"rollout-x-{CODEX_ID}.jsonl"
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-        with path.open("a") as handle:
-            handle.write(json.dumps({"timestamp": stamp, "type": "event_msg",
-                                     "payload": {"type": "task_started", "turn_id": "t1"}}) + "\n")
-        os.utime(path, (started + 5, started + 5))                 # quiet for 25 s
+        self.turn(path, "task_started", started + 5)                 # quiet for 25 s
         [terminal] = self.listed(window, {201: self.project})
         self.assertEqual((terminal.movable, terminal.reason), (False, "Codex is still working"))
         self.assertEqual(th.refusal(terminal, again="bring it in"), "Codex is still working. Try again when it is done.")
-        with path.open("a") as handle:
-            handle.write(json.dumps({"timestamp": stamp, "type": "event_msg",
-                                     "payload": {"type": "task_complete", "turn_id": "t1"}}) + "\n")
+        self.turn(path, "task_complete")
         [terminal] = self.listed(window, {201: self.project})
         self.assertTrue(terminal.movable, terminal.reason)
-        # /new or /resume inside Codex: two of this folder's rollouts written since the start.
-        old = self.home / ".codex" / "sessions" / "2026" / "01" / "02"
-        old.mkdir(parents=True)
-        path = old / "rollout-x-55555555-5555-4555-8555-555555555555.jsonl"
-        path.write_text(json.dumps({"type": "session_meta", "payload": {
-            "id": "55555555-5555-4555-8555-555555555555", "cwd": self.project, "timestamp": "2026-01-02T10:00:00.000Z"}}) + "\n")
+
+    def test_a_conversation_begun_inside_codex_is_left_to_its_own_list(self):
+        started = time.time() - 300
+        codex = proc(410, 201, "codex", pgid=410, started=started, args=("codex", "-m", "gpt-6-astra"))
+        window = terminal_window("ttys012", 201, foreground=[codex])
+        self.rollout(CODEX_ID, started + 2)
+        # /new: a conversation begun long after the start. IVE cannot know which of the two is on screen.
+        later = self.rollout("55555555-5555-4555-8555-555555555555", started + 120)
         [terminal] = self.listed(window, {201: self.project})
-        self.assertEqual((terminal.movable, terminal.session_id), (False, None))
-        self.assertIn("Codex conversation", terminal.reason)
-        path.unlink()
-        # Another Codex in the same folder (here in IVE): which rollout is whose is unknown.
-        other = proc(900, 899, "codex", "ttys030", pgid=900, args=("codex",))
-        rows = window + [proc(899, 898, "-zsh", "ttys030", tpgid=900), other]
-        [terminal] = self.listed(rows, {201: self.project, 900: self.project})
-        self.assertEqual((terminal.movable, terminal.session_id), (False, None))
+        self.assertEqual((terminal.movable, terminal.choose, terminal.session_id, terminal.command),
+                         (True, True, None, "codex resume -m gpt-6-astra"))
+        self.assertTrue(terminal.public()["choose"])
+        # If one of them is mid-turn, ending the window could cut it off.
+        self.turn(later, "task_started")
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertEqual((terminal.movable, terminal.reason), (False, "Codex may still be working here"))
+        self.assertEqual(th.refusal(terminal, again="bring it in"), "Codex may still be working here. Try again when it is done.")
+        later.unlink()
+        # /resume: an old conversation written to since the start.
+        self.rollout("77777777-7777-4777-8777-777777777777", started - 86400)
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertEqual((terminal.choose, terminal.command), (True, "codex resume -m gpt-6-astra"))
+
+    def test_several_codex_in_one_folder_are_told_apart_by_when_they_started(self):
+        started = time.time() - 600
+        mine = proc(410, 201, "codex", pgid=410, started=started, args=("codex",))
+        window = terminal_window("ttys012", 201, foreground=[mine])
+        other_shell = proc(899, 898, "-zsh", "ttys030", tpgid=900)
+        other = proc(900, 899, "codex", "ttys030", pgid=900, started=started + 200, args=("codex",))
+        named = proc(910, 899, "codex", "ttys031", pgid=910, started=started - 900,
+                     args=("codex", "resume", "88888888-8888-4888-8888-888888888888"))
+        cwds = {201: self.project, 900: self.project, 910: self.project}
+        self.rollout(CODEX_ID, started + 2)                                           # begun with this window
+        self.rollout("99999999-9999-4999-8999-999999999999", started + 201)           # begun with the other one
+        self.rollout("88888888-8888-4888-8888-888888888888", started - 5000)          # named by the third
+        [terminal] = self.listed(window + [other_shell, other, named], cwds)
+        self.assertEqual((terminal.movable, terminal.choose, terminal.session_id), (True, False, CODEX_ID))
+        # A Codex in another folder, or with other conversations (CODEX_HOME), is no peer at all.
+        far = proc(920, 899, "codex", "ttys032", pgid=920, started=started + 1, args=("codex",))
+        [terminal] = self.listed(window + [other_shell, other, named, far], {**cwds, 920: "/elsewhere"})
+        self.assertEqual(terminal.session_id, CODEX_ID)
+        [terminal] = self.listed(window + [other_shell, other, named, far], {**cwds, 920: self.project},
+                                 env={920: {"CODEX_HOME": "/work/.codex"}})
+        self.assertEqual(terminal.session_id, CODEX_ID)
+        # Two started in the same moment: the conversation could be either one's.
+        [terminal] = self.listed(window + [other_shell, other, named, far], {**cwds, 920: self.project})
+        self.assertEqual((terminal.movable, terminal.choose, terminal.session_id), (True, True, None))
+        # A conversation begun inside some Codex of the folder (/new): unexplained, unless IVE
+        # knows it as one of its own sessions' conversations.
+        stray = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        self.rollout(stray, started + 400)
+        [terminal] = self.listed(window + [other_shell, other, named], cwds)
+        self.assertEqual((terminal.choose, terminal.session_id), (True, None))
+        [terminal] = self.listed(window + [other_shell, other, named], cwds, claimed={stray})
+        self.assertEqual((terminal.choose, terminal.session_id), (False, CODEX_ID))
+
+    def test_an_agent_with_its_own_place_for_conversations_keeps_it(self):
+        started = time.time() - 60
+        work = Path(self.tmp.name) / "work codex"
+        codex = proc(410, 201, "codex", pgid=410, started=started, args=("codex", "-C", "api"))
+        window = terminal_window("ttys012", 201, foreground=[codex])
+        api = os.path.join(self.project, "api")
+        self.rollout(CODEX_ID, started + 2, cwd=api, home=work)             # where CODEX_HOME points, in the -C folder
+        self.rollout("55555555-5555-4555-8555-555555555555", started + 2)   # the default place is not this Codex's
+        [terminal] = self.listed(window, {201: self.project}, env={410: {"CODEX_HOME": str(work)}})
+        self.assertEqual(terminal.command, f"CODEX_HOME='{work}' codex resume -C api {CODEX_ID}")
+        self.assertEqual(th.codex_folder(("codex", "--cd=/srv/x", "hi"), "/a"), "/srv/x")
+        self.assertEqual(th.codex_folder(("codex", "talk about -C", "-C", "/x"), "/a"), "/a")
+        # Claude Code: CLAUDE_CONFIG_DIR.
+        claude = proc(310, 201, "claude", pgid=310, args=("claude",))
+        place = Path(self.tmp.name) / "claude-work"
+        (place / "sessions").mkdir(parents=True)
+        (place / "sessions" / "310.json").write_text(json.dumps({"pid": 310, "sessionId": CLAUDE_ID}))
+        (place / "projects" / "p").mkdir(parents=True)
+        (place / "projects" / "p" / f"{CLAUDE_ID}.jsonl").write_text("{}\n")
+        window = terminal_window("ttys011", 201, foreground=[claude])
+        [terminal] = self.listed(window, {201: self.project}, env={310: {"CLAUDE_CONFIG_DIR": str(place)}})
+        self.assertEqual(terminal.command, f"CLAUDE_CONFIG_DIR={place} claude --resume {CLAUDE_ID}")
+        # Without the variable the default place is searched, where this conversation is unknown.
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertFalse(terminal.movable)
+        # Naming the default place explicitly adds nothing to the command.
+        self.claude_session(310)
+        [terminal] = self.listed(window, {201: self.project}, env={310: {"CLAUDE_CONFIG_DIR": str(self.home / ".claude")}})
+        self.assertEqual(terminal.command, f"claude --resume {CLAUDE_ID}")
 
     def test_a_working_claude_waits_and_an_untouched_one_starts_afresh(self):
         claude = proc(310, 201, "claude", pgid=310, args=("claude", "--dangerously-skip-permissions", "hi"))
@@ -493,12 +588,68 @@ class CommandFileTests(unittest.TestCase):
             self.assertIn("resumed", result.stdout)
             self.assertFalse(path.exists())
 
-    def test_a_start_folder_is_used_once(self):
-        with tempfile.TemporaryDirectory() as folder:
-            th.remember_start_dir("s1", folder)
-            th.remember_start_dir("s2", folder + "/missing")
-            self.assertEqual((th.take_start_dir("s1"), th.take_start_dir("s1"), th.take_start_dir("s2")),
-                             (folder, None, None))
+    def run_like_terminal(self, path):
+        # Terminal runs the file in a login shell; the trailing interactive shell is left out here.
+        path.write_text(path.read_text().replace('exec "${SHELL:-/bin/zsh}" -l', "exit 0"))
+        child = subprocess.Popen(["/bin/sh", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(child.wait)
+
+    def test_terminal_reports_back_that_it_runs_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "handoff"
+            # An agent that is still running a moment later has arrived.
+            path = th.command_file(folder, tmp, "sleep 3", "x")
+            self.run_like_terminal(path)
+            self.assertIsNone(th.await_start(path, has_command=True, wait=5, settle=0.8))
+            # One that ends at once (unknown conversation, missing program) has not.
+            path = th.command_file(folder, tmp, "sh -c 'exit 127'", "x")
+            self.run_like_terminal(path)
+            self.assertEqual(th.await_start(path, has_command=True, wait=5, settle=2), "exited 127")
+            # A plain shell only has to start.
+            path = th.command_file(folder, tmp, None, "x")
+            self.run_like_terminal(path)
+            self.assertIsNone(th.await_start(path, has_command=False, wait=5))
+            # Its folder is gone.
+            path = th.command_file(folder, tmp + "/gone", "sleep 3", "x")
+            self.run_like_terminal(path)
+            self.assertEqual(th.await_start(path, has_command=True, wait=5), "folder")
+            # Terminal never ran it: the file (it can carry an account's key) is taken back.
+            path = th.command_file(folder, tmp, "sleep 3", "x")
+            self.assertEqual(th.await_start(path, has_command=True, wait=0.3), "not started")
+            self.assertFalse(path.exists())
+            # Nothing is left behind, also not when the agent ends much later.
+            time.sleep(3.2)
+            self.assertEqual(sorted(item.name for item in folder.iterdir()), [])
+
+    def test_where_a_pulled_in_terminal_continues_is_kept_until_it_did(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "handoff"
+            child = subprocess.Popen(["sleep", "30"])
+            self.addCleanup(child.kill)
+            time.sleep(0.2)
+            started = th.System().processes()[child.pid].started
+            terminal = th.Terminal(id="ttys010:201", tty="ttys010", shell_pid=201, app="Terminal", cwd=tmp, kind="claude",
+                                   movable=True, agent_pid=child.pid, command=f"claude --resume {CLAUDE_ID}",
+                                   vetted={child.pid: started})
+            th.remember_arrival(folder, "s1", terminal)
+            self.assertEqual((folder / "arrival-s1.json").stat().st_mode & 0o777, 0o600)
+            entry = th.arrival(folder, "s1")
+            self.assertEqual((entry["cwd"], entry["ended"]), (tmp, False))
+            # IVE quit before the agent outside was ended: it still runs, so nothing continues here.
+            self.assertIsNone(th.arrival_command(entry))
+            # IVE quit after it ended, before saying so: the process is gone, the conversation continues.
+            child.kill(); child.wait()
+            self.assertEqual(th.arrival_command(entry), f"claude --resume {CLAUDE_ID}")
+            # The same pid taken by another process is not "still running".
+            self.assertEqual(th.arrival_command({**entry, "pid": os.getpid(), "started": 1.0}), f"claude --resume {CLAUDE_ID}")
+            th.confirm_arrival(folder, "s1")
+            self.assertTrue(th.arrival(folder, "s1")["ended"])
+            th.forget_arrival(folder, "s1")
+            self.assertIsNone(th.arrival(folder, "s1"))
+            # A plain shell has nothing to continue; odd ids never become paths.
+            self.assertIsNone(th.arrival_command({"cwd": tmp, "command": None, "ended": True}))
+            th.remember_arrival(folder, "../x", terminal)
+            self.assertEqual(sorted(item.name for item in folder.iterdir()), [])
 
     def test_opening_uses_the_terminal_app(self):
         calls = []
@@ -515,21 +666,32 @@ class RouteTests(tqs.QuickStartTests):
         p = patch.object(config, "DATA_DIR", self.data); p.start(); self.addCleanup(p.stop)
         self.opened = []
         self.ended = []
-        self.pty = SimpleNamespace(get_pid=lambda sid: 4242, is_alive=lambda sid: True, stop_session=AsyncMock())
+        self.written = []
+        self.pty = SimpleNamespace(get_pid=lambda sid: 4242, is_alive=lambda sid: True, stop_session=AsyncMock(),
+                                   write=lambda sid, data: self.written.append((sid, data)) or True)
+        self.start_problem = None            # what Terminal reports back after opening the command file
         self.handoff = SimpleNamespace(
             AGENTS=th.AGENTS, UUID_RE=th.UUID_RE, resume_command=th.resume_command, refusal=th.refusal,
             command_file=th.command_file, list_terminals=self.fake_list, inspect_pid=self.fake_inspect,
             end_outside=lambda terminal: self.ended.append(terminal) or True,
             end_agent=lambda terminal: self.ended.append(terminal.agent_pid) or True,
             close_terminal_tab=lambda app, tty: self.ended.append(("close", app, tty)),
-            remember_start_dir=lambda sid, folder: self.start_dirs.__setitem__(sid, folder),
+            remember_arrival=th.remember_arrival, confirm_arrival=th.confirm_arrival,
+            forget_arrival=th.forget_arrival, arrival=th.arrival,
             open_in_terminal=lambda path: self.opened.append((path, path.read_text())),
+            await_start=lambda path, has_command: self.start_problem,
         )
         self.outside = []
         self.inside = None
-        self.start_dirs = {}
+        self.claimed = None
+        self.deleted = []
         self.launched = []
         self.routes = self.build_routes()
+
+    async def delete_session(self, request):
+        self.deleted.append(request.match_info["id"])
+        await self.db.execute("DELETE FROM sessions WHERE id = ?", (request.match_info["id"],))
+        await self.db.commit()
 
     async def native_launch(self, config, session_id):
         # What IVE's own start would run: account HOME, model, IVE's system prompt.
@@ -538,12 +700,14 @@ class RouteTests(tqs.QuickStartTests):
                 "--append-system-prompt", "You are an IVE worker. Commit with attribution."]
         return argv, {"HOME": "/Users/max/.ive/account_homes/claude/a 1", "IVE_ALLOY_ENABLED": "0", "bad key": "x"}, config["workspace_path"]
 
-    def fake_list(self, exclude_under=()):
+    def fake_list(self, exclude_under=(), claimed=()):
         self.assertEqual(tuple(exclude_under), (os.getpid(),))
+        self.claimed = set(claimed)
         return list(self.outside)
 
-    def fake_inspect(self, pid):
+    def fake_inspect(self, pid, claimed=()):
         self.assertEqual(pid, 4242)
+        self.claimed = set(claimed)
         return self.inside
 
     def build_server(self, permission_modes=()):
@@ -563,10 +727,11 @@ class RouteTests(tqs.QuickStartTests):
             _session_cli_home=lambda cli, account: None,
             create_session=base.create_session, create_quick_session=base.create_quick_session,
             _QuickJsonRequest=base._QuickJsonRequest, _workspace_visible_to_auth=base._workspace_visible_to_auth,
-            get_session_config=base.get_session_config,
+            get_session_config=base.get_session_config, delete_session=self.delete_session,
         )
         return tqs.server_objects("list_outside_terminals", "adopt_outside_terminal", "_adopt_outside_terminal",
-                                  "hand_out_session", "_hand_out_session", **deps)
+                                  "hand_out_session", "_hand_out_session", "_handoff_dir", "_ive_codex_conversations",
+                                  "_SessionIdRequest", **deps)
 
     async def workspace(self, path):
         Path(path).mkdir(parents=True, exist_ok=True)
@@ -586,7 +751,18 @@ class RouteTests(tqs.QuickStartTests):
         body = tqs.payload(await self.routes.list_outside_terminals(tqs.FakeRequest()))
         self.assertEqual(body["terminals"], [{"id": "ttys010:201", "app": "Terminal", "cwd": str(self.root / "shop"),
                                               "folder": "shop", "kind": "claude", "label": "Claude Code",
-                                              "movable": True, "reason": "", "tty": "ttys010"}])
+                                              "movable": True, "reason": "", "tty": "ttys010", "choose": False}])
+        # The Codex conversations of IVE's own open sessions are nobody else's.
+        wid = await self.workspace(str(self.root / "shop"))
+        for name, archived in (("Open", 0), ("Handed out", 1)):
+            response = await self.server.create_session(self.server._QuickJsonRequest(
+                tqs.FakeRequest(), {"workspace_id": wid, "cli_type": "claude", "name": name}))
+            native = CODEX_ID if not archived else "55555555-5555-4555-8555-555555555555"
+            await self.db.execute("UPDATE sessions SET cli_type = 'codex', native_session_id = ?, archived = ? WHERE id = ?",
+                                  (native, archived, tqs.payload(response)["id"]))
+            await self.db.commit()
+        await self.routes.list_outside_terminals(tqs.FakeRequest())
+        self.assertEqual(self.claimed, {CODEX_ID})
 
     async def test_pulling_in_ends_it_outside_then_opens_a_terminal_in_the_deepest_project(self):
         await self.workspace(str(self.root))
@@ -601,7 +777,28 @@ class RouteTests(tqs.QuickStartTests):
         self.assertEqual((body["session"]["workspace_id"], body["session"]["cli_type"], body["session"]["name"]),
                          (shop, "shell", "web"))
         self.assertEqual(self.ended, [self.outside[0], ("close", "Terminal", "ttys010")])
-        self.assertEqual(self.start_dirs, {body["session"]["id"]: str(folder)})
+        # Where it continues is on disk, confirmed: the tab's shell runs the command itself.
+        entry = th.arrival(self.data / "handoff", body["session"]["id"])
+        self.assertEqual((entry["cwd"], entry["command"], entry["ended"], entry["pid"]),
+                         (str(folder), f"claude --resume {CLAUDE_ID}", True, 310))
+        self.assertEqual(th.arrival_command(entry), f"claude --resume {CLAUDE_ID}")
+        self.assertEqual(body["choose"], False)
+
+    async def test_the_move_is_written_down_before_the_terminal_outside_ends(self):
+        self.outside = [self.outside_terminal(str(self.root), vetted={310: 123.0})]
+        seen = []
+
+        def end(terminal):
+            # At this moment IVE could crash: the tab and its record already exist.
+            seen.extend(json.loads(path.read_text()) for path in (self.data / "handoff").glob("arrival-*.json"))
+            return True
+
+        self.handoff.end_outside = end
+        response = await self.routes.adopt_outside_terminal(tqs.FakeRequest({"id": "ttys010:201"}))
+        self.assertEqual(response.status, 201, response.text)
+        [entry] = seen
+        self.assertEqual((entry["command"], entry["ended"], entry["pid"], entry["started"]),
+                         (f"claude --resume {CLAUDE_ID}", False, 310, 123.0))
 
     async def test_a_folder_outside_every_project_opens_in_the_quick_start_folder(self):
         folder = Path(self.tmp.name) / "elsewhere"
@@ -631,7 +828,10 @@ class RouteTests(tqs.QuickStartTests):
         response = await self.routes.adopt_outside_terminal(tqs.FakeRequest({"id": "ttys010:201"}))
         self.assertEqual((response.status, tqs.payload(response)["error"]),
                          (409, "Claude Code did not quit. It stays in Terminal."))
+        # The tab prepared for it is taken back, and nothing is left to continue.
         self.assertEqual((await (await self.db.execute("SELECT COUNT(*) FROM sessions")).fetchone())[0], 0)
+        self.assertEqual(len(self.deleted), 1)
+        self.assertIsNone(th.arrival(self.data / "handoff", self.deleted[0]))
 
     async def shell_session(self, name="Terminal"):
         wid = await self.workspace(str(self.root / "shop"))
@@ -651,12 +851,40 @@ class RouteTests(tqs.QuickStartTests):
         self.assertEqual(self.ended, [777])
         [(path, script)] = self.opened
         self.assertEqual(path.parent, self.data / "handoff")
-        self.assertIn(f"cd -- {shlex.quote(folder)} || exit 1", script)
+        self.assertIn(f"cd -- {shlex.quote(folder)} || ", script)
         self.assertIn(f"\nclaude --resume {CLAUDE_ID}\n", script)
+        self.assertEqual(self.written, [])
         self.pty.stop_session.assert_awaited_with(sid)
         row = await (await self.db.execute("SELECT archived FROM sessions WHERE id = ?", (sid,))).fetchone()
         self.assertEqual(row["archived"], 1)
         self.broadcast.assert_any_await({"type": "session_archived", "session_id": sid, "archived": 1})
+
+    async def test_a_session_terminal_did_not_take_over_stays_in_ive(self):
+        sid = await self.shell_session("Fix sign-in")
+        self.inside = self.outside_terminal(str(self.root), app="IVE", agent_pid=777)
+        for problem, message in (("exited 1", "Claude Code stopped right away in Terminal. It stays in IVE."),
+                                 ("not started", "Terminal did not open it. It stays in IVE."),
+                                 ("folder", "Terminal could not open its folder. It stays in IVE.")):
+            self.start_problem = problem
+            response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": sid}))
+            self.assertEqual((response.status, tqs.payload(response)["error"]), (502, message))
+        row = await (await self.db.execute("SELECT archived FROM sessions WHERE id = ?", (sid,))).fetchone()
+        self.assertEqual(row["archived"], 0)
+        self.pty.stop_session.assert_not_awaited()
+        # Its agent was ended for the move: each time it continues in the IVE terminal it came from.
+        self.assertEqual(self.written, [(sid, f"claude --resume {CLAUDE_ID}\r".encode())] * 3)
+        # Terminal itself cannot be opened.
+        self.start_problem = None
+
+        def broken(path):
+            raise OSError("no Terminal")
+
+        self.handoff.open_in_terminal = broken
+        before = sorted((self.data / "handoff").glob("*.command"))
+        response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": sid}))
+        self.assertEqual((response.status, tqs.payload(response)["error"]),
+                         (502, "Terminal could not be opened. It stays in IVE."))
+        self.assertEqual(sorted((self.data / "handoff").glob("*.command")), before)   # its file is taken back
 
     async def test_a_busy_terminal_is_not_handed_out(self):
         sid = await self.shell_session()

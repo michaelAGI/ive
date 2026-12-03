@@ -110,7 +110,7 @@ export default function OutsideTerminals({ targetAt, onTarget }) {
                     </span>
                     <span className="ive-outside-text">
                       <strong>{name} · {terminal.folder}</strong>
-                      <span>{terminal.movable ? `${terminal.app} · ${homePath(terminal.cwd)}` : `${terminal.app} · ${terminal.reason}`}</span>
+                      <span>{terminal.app} · {!terminal.movable ? terminal.reason : terminal.choose ? t('moves.pick') : homePath(terminal.cwd)}</span>
                     </span>
                     {terminal.movable && (
                       <button type="button" className="ive-outside-bring" disabled={!!moving}
