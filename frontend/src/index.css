@@ -2069,6 +2069,21 @@ html:not([data-terminal-profile]) .ive-notification-region .ive-provider-logo-da
 .ive-notice-sessions strong { display:block; font-size:11px; font-weight:500; overflow-wrap:anywhere; }
 .ive-notice-sessions small { display:block; color:var(--x-muted); font-size:10px; font-family:var(--font-mono); }
 .ive-notice-symbol { flex-shrink:0; display:grid; place-items:center; width:23px; height:23px; border-radius:50%; background:color-mix(in srgb, currentColor 10%, transparent); color:var(--x-accent); }
+/* The bell: notices leave the screen after a few seconds and wait here.
+   The badge counts only the ones that still need you. */
+.ive-bell { position:relative; }
+.ive-bell-badge { position:absolute; top:-3px; right:-4px; min-width:15px; height:15px; padding:0 4px; border-radius:8px; background:var(--x-accent); color:var(--x-on-accent); font:600 9px/15px var(--font-sans); text-align:center; pointer-events:none; }
+.ive-mobile-header-button .ive-bell-badge { top:7px; right:6px; }
+.ive-notification-region.ive-notification-center { top:52px; right:12px; gap:0; pointer-events:auto; max-height:min(640px, calc(100dvh - 72px)); border:1px solid var(--x-line); border-radius:14px; background:var(--x-surface); box-shadow:0 12px 30px -12px #09122266,0 3px 8px #09122224; overflow:hidden; outline:none; }
+.ive-notification-center-head { display:flex; align-items:center; gap:6px; padding:10px 10px 10px 16px; border-bottom:1px solid var(--x-line); flex-shrink:0; }
+.ive-notification-center-head h2 { flex:1; font:600 13px/1.4 var(--font-sans); color:var(--x-ink); }
+.ive-notification-region button.ive-notification-center-clear { padding:4px 8px; border-radius:6px; font-size:11px; color:var(--x-muted); }
+.ive-notification-region button.ive-notification-center-clear:hover { background:var(--x-hover); color:var(--x-ink); }
+.ive-notification-center-head button.ive-notice-close { margin:0; }
+.ive-notification-center-list { display:flex; flex-direction:column; overflow-y:auto; min-height:0; scrollbar-width:thin; }
+.ive-notification-center-list .ive-notification-shell { border:0; border-bottom:1px solid var(--x-line); border-radius:0; box-shadow:none; animation:none; }
+.ive-notification-center-list .ive-notification-shell:last-child { border-bottom:0; }
+.ive-notification-center-empty { padding:28px 16px; text-align:center; color:var(--x-muted); font-size:12px; }
 .ive-notice--success .ive-notice-symbol { color:var(--x-good); }
 .ive-notice--warning .ive-notice-symbol { color:var(--x-warning); }
 .ive-notice-message { flex:1; margin:1px 0 0; overflow-wrap:anywhere; color:var(--x-ink); font-size:12px; }

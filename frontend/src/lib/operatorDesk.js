@@ -8,7 +8,10 @@ const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 // persisted "… finished working" came back after each reload. On restore keep
 // only toasts that stay until handled (auth_failed) and recent ones that still
 // matter; "finished" news from a previous page is over.
+// Notices already moved under the bell keep their place there for a day
+// (news excepted); they never pop up on screen again.
 const TOAST_TTL_MS = 30000
+const BELL_TTL_MS = 24 * 3600_000
 const STAY_UNTIL_HANDLED = new Set(['auth_failed'])
 const NEWS_ONLY = new Set(['session_done', 'success', 'info'])
 
@@ -19,7 +22,8 @@ export function restorableNotifications(list, now = Date.now()) {
     if (STAY_UNTIL_HANDLED.has(n.type)) return true
     if (NEWS_ONLY.has(n.type)) return false
     const at = Number(n.timestamp)
-    return Number.isFinite(at) && now - at < TOAST_TTL_MS
+    if (!Number.isFinite(at)) return false
+    return now - at < (n.shelved ? BELL_TTL_MS : TOAST_TTL_MS)
   })
 }
 

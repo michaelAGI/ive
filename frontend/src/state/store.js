@@ -588,13 +588,36 @@ const useStore = create((set, get) => ({
     return { launchApply: { ...s.launchApply, [sessionId]: { ...current, [field]: info } } }
   }),
 
+  // Notices show briefly on screen, then move under the bell (`shelved`).
+  // The bell keeps the newest 40; dismissing removes a notice for good.
   notifications: [],
+  notificationCenterOpen: false,
   addNotification: (notif) =>
-    set((s) => ({
-      notifications: [...s.notifications, { id: uuid(), timestamp: Date.now(), ...notif }],
-    })),
+    set((s) => {
+      const next = [...s.notifications, { id: uuid(), timestamp: Date.now(), ...notif }]
+      const overflow = next.filter((n) => n.shelved).length - 40
+      if (overflow <= 0) return { notifications: next }
+      const drop = new Set(next.filter((n) => n.shelved).slice(0, overflow).map((n) => n.id))
+      return { notifications: next.filter((n) => !drop.has(n.id)) }
+    }),
   removeNotification: (id) =>
     set((s) => ({ notifications: s.notifications.filter((n) => n.id !== id) })),
+  shelveNotification: (id) =>
+    set((s) => (s.notifications.some((n) => n.id === id && !n.shelved)
+      ? { notifications: s.notifications.map((n) => (n.id === id ? { ...n, shelved: true, seen: s.notificationCenterOpen } : n)) }
+      : {})),
+  setNotificationCenterOpen: (open) =>
+    set((s) => {
+      // An open bell shows everything: nothing stays on screen and the badge clears.
+      const unseen = open && s.notifications.some((n) => !n.shelved || !n.seen)
+      if (!!open === s.notificationCenterOpen && !unseen) return {}
+      return {
+        notificationCenterOpen: !!open,
+        ...(unseen ? { notifications: s.notifications.map((n) => (n.shelved && n.seen ? n : { ...n, shelved: true, seen: true })) } : {}),
+      }
+    }),
+  clearNotifications: (keep = () => false) =>
+    set((s) => ({ notifications: s.notifications.filter(keep) })),
 
   // ─── Background Results (distill, mcp parse, etc.) ────
   backgroundResults: [],

@@ -16,11 +16,30 @@ export function affectedSessions(notices, sessions) {
   return [...new Set(notices.map(notificationSessionId).filter(Boolean))].map(id=>sessions[id]).filter(Boolean)
 }
 
+const ATTENTION_TYPES = new Set(['warning','error','auth_failed','plan_ready','blueprint_ready','permission','memory_sync_conflict','distill_error','mcp_parse_error'])
+
+// Recovery and approval notices still wait for you, but under the bell:
+// they leave the screen like any other notice and keep the bell's badge.
+export function needsAttention(notice) {
+  return !!notice?.action || ATTENTION_TYPES.has(notice?.type) || notice?.reason === 'codex_hooks_untrusted'
+}
+
+// Every notice leaves the screen after a short time and moves to the bell.
+// A hidden queued notification does not start its timer until it renders.
 export function notificationDuration(notice) {
-  // Recovery/approval messages stay until acknowledged. A hidden queued
-  // notification does not start its timer until it actually renders.
-  if (notice.action || ['warning','error','auth_failed','plan_ready','blueprint_ready','permission','memory_sync_conflict','distill_error','mcp_parse_error'].includes(notice.type)) return null
-  return notice.type === 'success' ? 6000 : notice.type === 'info' ? 10000 : 30000
+  if (needsAttention(notice)) return 12000
+  return notice?.type === 'success' ? 5000 : 8000
+}
+
+// Notices shown under the bell, newest first. Inline quick-action types
+// live in the QuickActions bar and never reach the bell.
+export function bellNotifications(notifications, inlineTypes = new Set()) {
+  return (notifications || []).filter((n) => n && !inlineTypes.has(n.type))
+}
+
+// The badge counts notices that still wait for you and were not opened yet.
+export function unseenAttentionCount(notifications) {
+  return (notifications || []).filter((n) => n?.shelved && !n.seen && needsAttention(n)).length
 }
 
 // Preserve the complete message behind Details; never discard an error or path.

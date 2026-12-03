@@ -3,11 +3,12 @@ import { Component, useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { Shield, Check, X, MessageSquare, FileText, RotateCcw, Sparkles, Server, GitBranch, Brain, KeyRound, UserPlus, RefreshCw, AlertTriangle, Info, ChevronDown, ArrowUpRight } from 'lucide-react'
 import useStore from '../../state/store'
 import ProviderLogo from '../ui/ProviderLogo'
-import { groupNotifications, affectedSessions, notificationDuration, notificationPreview } from '../../lib/notificationPresentation'
+import { groupNotifications, affectedSessions, notificationPreview } from '../../lib/notificationPresentation'
+import { useShelfTimer } from '../../hooks/useShelfTimer'
 import { notificationSessionId, notificationSessionReady } from '../../lib/operatorDesk'
 
 // Notification types rendered inline in the QuickActions bar instead of as popouts.
-const INLINE_QUICKACTION_TYPES = new Set([
+export const INLINE_QUICKACTION_TYPES = new Set([
   'skill_suggestion',
   'guideline_recommendation',
   'board_suggestion',
@@ -39,7 +40,9 @@ export class ToastBoundary extends Component {
 export default function NotificationToast({ sideChatOpen = false }) {
   const notifications = useStore((s) => s.notifications)
   const sessions = useStore((s) => s.sessions)
-  const visible = notifications.filter((n) => !INLINE_QUICKACTION_TYPES.has(n.type)
+  const bellOpen = useStore((s) => s.notificationCenterOpen)
+  // Only fresh notices float on screen; after their time they live under the bell.
+  const visible = bellOpen ? [] : notifications.filter((n) => !n.shelved && !INLINE_QUICKACTION_TYPES.has(n.type)
     && notificationSessionReady(n, sessions))
   const [chatOffset, setChatOffset] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -70,20 +73,24 @@ export default function NotificationToast({ sideChatOpen = false }) {
       onFocusCapture={()=>setFocused(true)} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocused(false)}}
       style={sideChatOpen && chatOffset ? { right: chatOffset, maxWidth: `min(372px, calc(100vw - ${chatOffset + 12}px))` } : undefined}>
       <div className="ive-notification-stack">
-        {shown.map(group => (
-          <ToastBoundary key={group.key} notifId={group.notices[0].id}>
-            <div className="ive-notification-shell">
-              {group.kind === 'hooks' ? <HookSetupNotice notices={group.notices} sessions={sessions} />
-                : <Toast notif={group.notices[0]} paused={hovered || focused} />}
-            </div>
-          </ToastBoundary>
-        ))}
+        {shown.map(group => <NotificationCard key={group.key} group={group} sessions={sessions} paused={hovered || focused} />)}
       </div>
       {groups.length > 2 && <button className="ive-notification-overflow" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
         {expanded ? 'Show fewer notifications' : `${groups.length - shown.length} more ${groups.length - shown.length === 1 ? 'notification' : 'notifications'}`} <ChevronDown size={14} style={{transform:expanded?'rotate(180deg)':undefined}}/>
       </button>}
     </section>
   )
+}
+
+// One notice (or one grouped Codex setup notice). On screen it moves under
+// the bell after its time; inside the bell it stays until dismissed.
+export function NotificationCard({ group, sessions, paused = false, inBell = false }) {
+  return <ToastBoundary notifId={group.notices[0].id}>
+    <div className="ive-notification-shell">
+      {group.kind === 'hooks' ? <HookSetupNotice notices={group.notices} sessions={sessions} paused={paused} inBell={inBell} />
+        : <Toast notif={group.notices[0]} paused={paused} inBell={inBell} />}
+    </div>
+  </ToastBoundary>
 }
 
 // Backend `codex_hook_trust_report()` reasons travel as `trust_reason`; older
@@ -124,8 +131,9 @@ export function hookNoticePresentation(notices) {
   return { reason, title: copy.title, status: copy.status, steps: given.length ? given : copy.steps }
 }
 
-function HookSetupNotice({ notices, sessions }) {
+function HookSetupNotice({ notices, sessions, paused = false, inBell = false }) {
   const [expanded, setExpanded] = useState(false)
+  useShelfTimer(notices, !inBell && !paused && !expanded)
   const affected = affectedSessions(notices, sessions)
   const { title, status, steps } = hookNoticePresentation(notices)
   const dismiss = () => notices.forEach(n => useStore.getState().removeNotification(n.id))
@@ -436,18 +444,13 @@ function AuthRecoveryToast({ notif, session, dismiss }) {
   )
 }
 
-function Toast({ notif, paused = false }) {
+function Toast({ notif, paused = false, inBell = false }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const sessions = useStore((s) => s.sessions)
   const session = sessions[notificationSessionId(notif)]
 
-  useEffect(() => {
-    const duration = notificationDuration(notif)
-    if (paused || detailsOpen || !duration) return undefined
-    const timer = setTimeout(() => useStore.getState().removeNotification(notif.id), duration)
-    return () => clearTimeout(timer)
-  }, [notif.id, notif.type, notif.action, paused, detailsOpen])
+  useShelfTimer([notif], !inBell && !paused && !detailsOpen)
 
   const dismiss = () => useStore.getState().removeNotification(notif.id)
 

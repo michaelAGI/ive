@@ -12,6 +12,7 @@ import '../../lib/i18n/shell'
 import ExperienceSwitch from './ExperienceSwitch'
 import LidControl from './LidControl'
 import useExperienceMode from '../../state/experienceMode'
+import NotificationBell from '../layout/NotificationBell'
 
 // 44 px header: sidebar toggle, breadcrumb (Home / Overview / project › session),
 // the address (ive/demo-app/add-rate-limiting), two portal slots the screens
@@ -104,6 +105,7 @@ export default function HeaderBar({ view, onGoHome, onGoBoard, onNewSession, onO
             <Search size={15} aria-hidden="true" />
           </button>
         )}
+        <NotificationBell />
         {mode === 'dev' && isOwner && onToggleSideChat && (
           <button
             type="button"

@@ -91,6 +91,7 @@ import CascadeBar from './components/chat/CascadeBar'
 import CascadeVariableDialog from './components/prompts/CascadeVariableDialog'
 import NotificationToast, { ToastBoundary } from './components/layout/NotificationToast'
 import NeedsYouPopover from './components/layout/NeedsYouPopover'
+import NotificationBell, { NotificationCenter } from './components/layout/NotificationBell'
 import DesktopUpdates from './components/settings/DesktopUpdates'
 import PanelBoundary from './components/PanelBoundary'
 import { canRestoreTerminalFocus } from './lib/gridFocus'
@@ -927,6 +928,11 @@ export default function App() {
       const inTerminal = !!e.target?.closest?.('.xterm')
       // Ordered by priority: layered panels first, then exclusive panels, then inline
       const escapeStack = [
+        // The bell's panel sits above everything else; Escape closes it first.
+        [useStore.getState().notificationCenterOpen, () => {
+          useStore.getState().setNotificationCenterOpen(false)
+          document.querySelector('[data-notification-bell]')?.focus()
+        }],
         [showCheatSheet, () => setShowCheatSheet(false)],
         [showWorkspacePicker, () => setShowWorkspacePicker(false)],
         // The start-folder field inside the quick start cancels its own edit.
@@ -1453,6 +1459,7 @@ export default function App() {
       )}
       {/* Phones: search and quick help live here, where they never cover
           the composer or the terminal (the old floating ⌘K button did). */}
+      <NotificationBell className="ive-mobile-header-button" size={19} />
       <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('open-command-palette'))} aria-label="Search tools, sessions and projects" className="ive-mobile-header-button">
         <Search size={19} aria-hidden="true" />
       </button>
@@ -1764,6 +1771,7 @@ export default function App() {
           <SessionDeleteDialog />
           <SessionRenameDialog />
           <ToastBoundary><NotificationToast sideChatOpen={showSideChat} /></ToastBoundary>
+          <NotificationCenter />
           <ToastBoundary><NeedsYouPopover sideChatOpen={showSideChat} /></ToastBoundary>
           <DesktopUpdates />
         </>

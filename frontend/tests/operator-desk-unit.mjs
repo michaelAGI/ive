@@ -12,8 +12,11 @@ test('finished toasts and old toasts are not restored', () => {
     { id: 3, type: 'warning', timestamp: now - 5000 },
     { id: 4, type: 'warning', timestamp: now - 60_000 },
     { id: 5, type: 'error' },
+    { id: 6, type: 'warning', shelved: true, timestamp: now - 3600_000 },
+    { id: 7, type: 'warning', shelved: true, timestamp: now - 2 * 24 * 3600_000 },
+    { id: 8, type: 'success', shelved: true, timestamp: now - 1000 },
   ], now)
-  assert.deepEqual(kept.map((n) => n.id), [2, 3])
+  assert.deepEqual(kept.map((n) => n.id), [2, 3, 6])
 })
 
 test('readOperatorDesk filters stored notifications', () => {
