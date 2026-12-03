@@ -8,12 +8,13 @@
 // buffer, is not typed into the PTY, Esc returns to the terminal. ⌘⇧F and
 // ⌘F on Home open the search across all sessions.
 //
-//   node tests/find-in-session.mjs      (IVE_TEST_PORT, IVE_SHOTS=<dir> for screenshots)
+//   node tests/find-in-session.mjs      (IVE_TEST_PORT, IVE_SHOTS=<dir> for screenshots,
+//                                        IVE_QA_BROWSER=webkit for WebKit)
 import { mkdtemp, rm, readFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
 
 const cliFeatures = JSON.parse(await readFile(new URL('./fixtures/cli-profiles.json', import.meta.url), 'utf8'))
@@ -29,7 +30,7 @@ const server = await createServer({
 })
 await server.listen()
 const url = server.resolvedUrls.local[0]
-const browser = await chromium.launch()
+const browser = await (process.env.IVE_QA_BROWSER === 'webkit' ? webkit : chromium).launch()
 
 const failures = []
 let total = 0
@@ -70,6 +71,8 @@ async function setup({ width = 1440, height = 900 } = {}) {
     localStorage.setItem('ive_client_name', 'Find QA')
     localStorage.setItem('cc-soundEnabled', '0')
     localStorage.setItem('cc-terminalBoardMode', '0')
+    // The terminal of a session belongs to Dev mode; new installs open in Chat mode.
+    localStorage.setItem('ive.experience-mode.v1', JSON.stringify({ mode: 'dev' }))
   })
   const inputs = []
   const sockets = []
@@ -274,8 +277,8 @@ try {
   await page.keyboard.press('Escape')
   await settle(page)
 
-  // ── Terminal view of the session (⌘` switches chat ⇄ terminal) ──
-  await page.locator('[data-session-view="s0"]').getByTitle('Switch to Terminal View').first().click()
+  // ── Terminal of the session: the drawer under the chat (header button, ⌘J) ──
+  await page.locator('.ive-header').getByRole('button', { name: /^Terminal(?: \(.+\))?$/ }).click()
   await settle(page, 900)
   const xterm = page.locator('[data-session-view="s0"] .xterm-screen').first()
   await xterm.waitFor()
@@ -323,7 +326,7 @@ try {
   await settle(page)
   check('terminal context menu "Find in Terminal" opens the find bar', await findBar(page, 'terminal').count() === 1)
   await page.keyboard.press('Escape')
-  await page.locator('[data-session-view="s0"]').getByTitle('Switch to Chat View').first().click()
+  await page.locator('[data-session-view="s0"]').getByRole('button', { name: /^Hide terminal/ }).click()
   await settle(page, 600)
 
   // ── Home: ⌘F keeps the search across all sessions ──
