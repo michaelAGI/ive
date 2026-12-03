@@ -13,8 +13,7 @@ import { formatKeyCombo } from '../../lib/keybindings'
 import SidebarFoot from './SidebarFoot'
 import { useT } from '../../lib/i18n'
 import '../../lib/i18n/shell'
-import markLight from '../../assets/ive-mark-light.svg'
-import markDark from '../../assets/ive-mark-dark.svg'
+import IveMark from '../ui/IveMark'
 import useExperienceMode from '../../state/experienceMode'
 import ChatHistory from './ChatHistory'
 
@@ -194,8 +193,7 @@ export default function NavSidebar({
     <aside id="ive-project-sidebar" aria-label="Projects and sessions" className="x-sidebar">
       <div className="ive-sidebar-head">
         <div className="ive-sidebar-brand">
-          <img src={markLight} alt="" className="ive-brand-mark ive-brand-mark--light" width="20" height="20" aria-hidden="true" />
-          <img src={markDark} alt="" className="ive-brand-mark ive-brand-mark--dark" width="20" height="20" aria-hidden="true" />
+          <IveMark className="ive-brand-mark" />
           <span className="ive-brand-name">IVE</span>
         </div>
         <div className="ive-sidebar-head-actions">

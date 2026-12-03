@@ -1612,9 +1612,15 @@ html[data-terminal-profile] ::highlight(ive-find-current) { background-color: va
 .ive-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: var(--ive-header-h); padding: 0 10px 0 14px; flex: none; }
 .ive-sidebar-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ive-brand-mark { width: 20px; height: 20px; flex: none; }
-.ive-brand-mark--dark { display: none; }
-html[data-theme="dark"] .ive-brand-mark--light { display: none; }
-html[data-theme="dark"] .ive-brand-mark--dark { display: block; }
+/* The app theme keeps the mark's own blues. A terminal profile takes over the
+   same roles: stem in its text color, cursor block in its accent, chevron in
+   a quieter accent at about the original's contrast. */
+.ive-mark-chevron { fill: #8FA6DA; }
+.ive-mark-stem { fill: var(--x-ink); }
+.ive-mark-cursor { fill: #1647FF; }
+html[data-theme="dark"] .ive-mark-chevron { fill: #3C5AA1; }
+html[data-terminal-profile] .ive-mark-chevron { fill: color-mix(in srgb, var(--x-accent) 55%, var(--x-bg)); }
+html[data-terminal-profile] .ive-mark-cursor { fill: var(--x-accent); }
 .ive-provider-logo { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
 .ive-reply-pending { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 10px 2px; color: var(--x-muted); font-size: 12px; }
 .ive-reply-dots { display: inline-flex; align-items: center; gap: 4px; height: 18px; }
