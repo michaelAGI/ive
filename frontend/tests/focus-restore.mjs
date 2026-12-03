@@ -47,6 +47,9 @@ async function setup({ boardMode = '1', viewport = { width: 1440, height: 900 },
     localStorage.setItem('ive_client_name', 'Focus QA')
     localStorage.setItem('cc-soundEnabled', '0')
     localStorage.setItem('cc-terminalBoardMode', boardMode)
+    // Session tree, tabs and the terminal drawer are the Dev experience; the
+    // board mode alone no longer selects it (Chat lists conversations instead).
+    localStorage.setItem('ive.experience-mode.v1', JSON.stringify({ mode: 'dev' }))
     // Terminal board mode: the Session level shows the terminal drawer, so
     // the keyboard lands in the terminal as it did in the old full-size view.
     if (boardMode === '1') localStorage.setItem('ive.terminal-drawer', JSON.stringify({ drawer: { s0: true, s1: true, s2: true }, height: 320 }))
@@ -152,11 +155,11 @@ try {
   await typeReaches('typing after tab shortcut reaches the session', 's1')
 
   await page.evaluate(async () => (await import('/src/lib/quickStart.js')).openQuickStart())
-  await page.getByRole('dialog', { name: 'Quick start' }).waitFor()
+  await page.getByRole('dialog', { name: 'New tab' }).waitFor()
   await page.keyboard.press('Escape')
   await expectTerminal('quick start closed with Esc returns focus', 's1')
   await page.evaluate(async () => (await import('/src/lib/quickStart.js')).openQuickStart())
-  await page.getByRole('dialog', { name: 'Quick start' }).waitFor()
+  await page.getByRole('dialog', { name: 'New tab' }).waitFor()
   await page.mouse.click(20, 880)
   await expectTerminal('quick start closed by clicking outside returns focus', 's1')
 
@@ -177,27 +180,35 @@ try {
   check('still on session level after the modals', (await level(page)) === 'session')
 
   // ── Bug 2: Escape on a menu only closes the menu ──
-  for (const [name, open, menu] of [
-    ['actions', () => page.getByRole('button', { name: 'Quick Actions menu' }).click(), () => page.getByText('Custom command...')],
-    ['switch', () => page.getByRole('button', { name: 'Switch CLI' }).click(), () => page.getByText('Switch to:')],
-    ['⋯', () => page.getByRole('button', { name: 'More session panels' }).click(), () => page.getByRole('menu')],
+  // The session's menus: "Add context" in the header, the model picker at the
+  // message box and the session's own "…" menu in the project tree. (The
+  // context bar with actions / switch / ⋯ is no longer part of the shell.)
+  for (const [name, button, menu] of [
+    ['"Add context"', page.getByRole('button', { name: 'Add context', exact: true }), page.getByRole('dialog', { name: 'Add context' })],
+    ['model', page.locator('[data-session-view="s1"]').getByRole('button', { name: /^Model: / }), page.getByTestId('chat-header-model-menu')],
+    ['⋯', page.getByRole('button', { name: 'More actions for Agent 2', exact: true }), page.getByRole('menu')],
   ]) {
-    if (!(await page.getByRole('button', { name: name === 'actions' ? 'Quick Actions menu' : name === 'switch' ? 'Switch CLI' : 'More session panels' }).count())) {
-      check(`${name} menu present`, false); continue
-    }
-    await open()
-    await menu().first().waitFor()
+    if (!(await button.count())) { check(`${name} menu present`, false); continue }
+    await button.click()
+    await menu.first().waitFor()
     const before = inputs.length
     await page.keyboard.press('Escape')
     await settle(page)
-    check(`Esc on ${name} menu closes it`, (await menu().count()) === 0)
+    // The "…" menu fades out before it unmounts (SessionContextMenu, 240 ms at most).
+    await menu.first().waitFor({ state: 'detached', timeout: 2000 }).catch(() => {})
+    check(`Esc on ${name} menu closes it`, (await menu.count()) === 0)
     check(`Esc on ${name} menu stays on session level`, (await level(page)) === 'session')
     check(`Esc on ${name} menu is not sent to the CLI`, inputs.length === before)
   }
-  for (const name of ['Open files & plans', 'Open code review']) {
-    // These buttons move into the session header portal (session agent).
-    if (!(await page.getByRole('button', { name }).count())) { check(`"${name}" button present`, false); continue }
-    await page.getByRole('button', { name }).click()
+  // The panel next to the terminal: "Review changes" in the sidebar opens it
+  // on the changes, "Files & Plans" is its other tab.
+  const reviewButton = page.getByRole('button', { name: 'Review changes', exact: true })
+  for (const name of ['Review changes', 'Files & Plans']) {
+    if (!(await reviewButton.count())) { check(`"${name}" button present`, false); continue }
+    await reviewButton.click()
+    const tab = page.getByRole('button', { name: 'Files & Plans', exact: true })
+    await tab.waitFor()
+    if (name === 'Files & Plans') await tab.click()
     await settle(page)
     await page.keyboard.press('Escape')
     await settle(page)
