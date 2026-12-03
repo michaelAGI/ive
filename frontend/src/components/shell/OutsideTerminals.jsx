@@ -20,6 +20,19 @@ export default function OutsideTerminals({ targetAt, onTarget }) {
   const dragging = useRef(null)
   const movable = terminals.filter((item) => item.movable).length
   useEffect(() => watchOutsideTerminals(), [])
+  // A drag ends cleanly however it is interrupted: the list closes, the row
+  // disappears (the window was closed outside) or the pointer capture is lost.
+  useEffect(() => {
+    if (!ghost && !dragging.current) return
+    if (!open || !terminals.some((item) => item.id === dragging.current?.terminal.id)) finish()
+  }, [open, terminals])
+  useEffect(() => {
+    if (!ghost) return
+    const stop = () => { if (dragging.current) finish() }
+    window.addEventListener('pointercancel', stop)
+    window.addEventListener('blur', stop)
+    return () => { window.removeEventListener('pointercancel', stop); window.removeEventListener('blur', stop) }
+  }, [ghost])
   useEffect(() => {
     if (open) useOutsideTerminals.getState().refresh()
   }, [open])
@@ -88,7 +101,8 @@ export default function OutsideTerminals({ targetAt, onTarget }) {
                       finish()
                       if (drag.active && !overPanel && !outsideWindow(event.clientX, event.clientY)) bringIn(terminal, target)
                     }}
-                    onPointerCancel={finish}>
+                    onPointerCancel={finish}
+                    onLostPointerCapture={() => { if (dragging.current) setTimeout(() => { if (dragging.current) finish() }, 0) }}>
                     <span className="ive-outside-icon" aria-hidden="true">
                       {terminal.kind === 'claude' || terminal.kind === 'codex'
                         ? <ProviderLogo provider={terminal.kind} className="w-4 h-4" />

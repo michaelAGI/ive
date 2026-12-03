@@ -19,6 +19,7 @@ registerDictionary('moves', {
     handOutFailed: 'The terminal could not move to Terminal.',
     pullFailed: 'The terminal could not move into IVE.',
     continueInTerminal: 'Continue in Terminal',
+    typeFailed: 'Run {command} in the new terminal to continue the conversation.',
   },
   de: {
     title: 'Terminals außerhalb von IVE',
@@ -37,5 +38,6 @@ registerDictionary('moves', {
     handOutFailed: 'Das Terminal konnte nicht ins Terminal wechseln.',
     pullFailed: 'Das Terminal konnte nicht in IVE wechseln.',
     continueInTerminal: 'Im Terminal fortsetzen',
+    typeFailed: 'Führe {command} im neuen Terminal aus, um das Gespräch fortzusetzen.',
   },
 })

@@ -7,7 +7,7 @@ import { getOpenTabIds } from '../../lib/sessionTabs'
 import SessionCloseButton from '../session/SessionCloseButton'
 import NewTerminalButton from '../session/NewTerminalButton'
 import OutsideTerminals from './OutsideTerminals'
-import { handOutSession, outsideWindow } from '../../lib/terminalMoves'
+import { handOutSession, outsideWindow, useOutsideTerminals, watchOutsideTerminals } from '../../lib/terminalMoves'
 import { useT } from '../../lib/i18n'
 import '../session/sessionIdentity.css'
 import './terminal-tabs.css'
@@ -71,11 +71,13 @@ export default function TerminalTabs() {
     if (id && (!ids.includes(id) || !sessions[id] || sessions[id].archived)) finishDrag()
   }, [ids, sessions])
   useEffect(() => () => { cancelAnimationFrame(dragFrame.current); dragging.current = null }, [])
-  if (!tabs.length) return null
+  // Terminals outside IVE that can come in keep the bar (and its door) visible.
+  useEffect(() => watchOutsideTerminals(), [])
+  const outsideReady = useOutsideTerminals((s) => s.terminals.some((item) => item.movable))
   // One open chat is the common case: the conversation starts right under the
   // header, like a chat app. The bar appears for terminals and once a second
   // tab is open (the sidebar and Command-1..9 still switch sessions).
-  if (tabs.length < 2 && !tabs.some(isShellSession)) return null
+  if (!outsideReady && (!tabs.length || (tabs.length < 2 && !tabs.some(isShellSession)))) return null
   return (
     <div className="ive-terminal-tabs" data-terminal-tabs>
       <div ref={listRef} className="ive-terminal-tabs-list" role="tablist" aria-label="Open terminals and sessions">

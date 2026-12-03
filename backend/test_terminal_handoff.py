@@ -141,18 +141,44 @@ class DetectionTests(unittest.TestCase):
             path.write_text(json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": cwd, "timestamp": stamp}}) + "\n")
             os.utime(path, (mtime, mtime))
 
-        rollout("11111111-1111-4111-8111-111111111111", self.project, started - 3600, time.time())   # older run
+        rollout("11111111-1111-4111-8111-111111111111", self.project, started - 3600, started - 600)  # older run
         rollout("22222222-2222-4222-8222-222222222222", "/elsewhere", started + 1, time.time())       # other folder
-        rollout("33333333-3333-4333-8333-333333333333", self.project, started + 1, time.time() - 20)  # first conversation
-        rollout(CODEX_ID, self.project, started + 9, time.time() - 10)                               # after /new
-        [terminal] = self.listed(terminal_window("ttys012", 201, foreground=[codex]), {201: self.project})
+        rollout(CODEX_ID, self.project, started + 1, time.time() - 10)                               # this one
+        window = terminal_window("ttys012", 201, foreground=[codex])
+        [terminal] = self.listed(window, {201: self.project})
         self.assertEqual(terminal.session_id, CODEX_ID)
         self.assertEqual(terminal.command, f"codex resume {CODEX_ID}")
-        # While it streams a turn its rollout grows: ending it now would cut the turn off.
-        os.utime(day / f"rollout-x-{CODEX_ID}.jsonl")
-        [terminal] = self.listed(terminal_window("ttys012", 201, foreground=[codex]), {201: self.project})
+        # Mid-turn (a tool runs, an approval is open) nothing may be written for minutes:
+        # the turn boundary in the rollout tells, not the file's age.
+        path = day / f"rollout-x-{CODEX_ID}.jsonl"
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        with path.open("a") as handle:
+            handle.write(json.dumps({"timestamp": stamp, "type": "event_msg",
+                                     "payload": {"type": "task_started", "turn_id": "t1"}}) + "\n")
+        os.utime(path, (started + 5, started + 5))                 # quiet for 25 s
+        [terminal] = self.listed(window, {201: self.project})
         self.assertEqual((terminal.movable, terminal.reason), (False, "Codex is still working"))
         self.assertEqual(th.refusal(terminal, again="bring it in"), "Codex is still working. Try again when it is done.")
+        with path.open("a") as handle:
+            handle.write(json.dumps({"timestamp": stamp, "type": "event_msg",
+                                     "payload": {"type": "task_complete", "turn_id": "t1"}}) + "\n")
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertTrue(terminal.movable, terminal.reason)
+        # /new or /resume inside Codex: two of this folder's rollouts written since the start.
+        old = self.home / ".codex" / "sessions" / "2026" / "01" / "02"
+        old.mkdir(parents=True)
+        path = old / "rollout-x-55555555-5555-4555-8555-555555555555.jsonl"
+        path.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": "55555555-5555-4555-8555-555555555555", "cwd": self.project, "timestamp": "2026-01-02T10:00:00.000Z"}}) + "\n")
+        [terminal] = self.listed(window, {201: self.project})
+        self.assertEqual((terminal.movable, terminal.session_id), (False, None))
+        self.assertIn("Codex conversation", terminal.reason)
+        path.unlink()
+        # Another Codex in the same folder (here in IVE): which rollout is whose is unknown.
+        other = proc(900, 899, "codex", "ttys030", pgid=900, args=("codex",))
+        rows = window + [proc(899, 898, "-zsh", "ttys030", tpgid=900), other]
+        [terminal] = self.listed(rows, {201: self.project, 900: self.project})
+        self.assertEqual((terminal.movable, terminal.session_id), (False, None))
 
     def test_a_working_claude_waits_and_an_untouched_one_starts_afresh(self):
         claude = proc(310, 201, "claude", pgid=310, args=("claude", "--dangerously-skip-permissions", "hi"))
@@ -169,7 +195,7 @@ class DetectionTests(unittest.TestCase):
 
     def test_a_shell_inside_the_shell_is_where_the_user_works(self):
         # A window IVE handed out: Terminal → login → -zsh → zsh (exec'd from the .command file).
-        inner = proc(320, 201, "/bin/zsh", pgid=320)
+        inner = proc(320, 201, "/bin/zsh", pgid=320, args=("/bin/zsh", "-l"))
         rows = terminal_window("ttys014", 201, foreground=[inner])
         [terminal] = self.listed(rows, {201: str(self.home), 320: self.project})
         self.assertEqual((terminal.kind, terminal.movable, terminal.cwd), ("shell", True, self.project))
@@ -185,12 +211,97 @@ class DetectionTests(unittest.TestCase):
         rows = terminal_window("ttys014", 201, foreground=[inner], extra=[job])
         [terminal] = self.listed(rows, {201: str(self.home), 320: self.project})
         self.assertEqual((terminal.movable, terminal.reason), (False, "sleep still running in the background"))
+        # A shell running a script is a program, not a prompt: it stays.
+        script = proc(360, 201, "/bin/bash", pgid=360, args=("bash", "backup.sh"))
+        [terminal] = self.listed(terminal_window("ttys014", 201, foreground=[script]), {201: self.project})
+        self.assertEqual((terminal.movable, terminal.reason), (False, "bash is running here"))
+        command = proc(361, 201, "/bin/zsh", pgid=361, args=("zsh", "-lc", "make"))
+        [terminal] = self.listed(terminal_window("ttys014", 201, foreground=[command]), {201: self.project})
+        self.assertFalse(terminal.movable)
+        # A window IVE handed out: its .command script runs the agent as a child.
+        wrapper = proc(370, 201, "/bin/sh", pgid=370, args=("/bin/sh", "/x/handoff/ive-handoff-0123456789ab.command"))
+        agent = proc(371, 370, "claude", pgid=370, args=("claude", "--resume", CLAUDE_ID))
+        self.claude_session(371)
+        [terminal] = self.listed(terminal_window("ttys014", 201, foreground=[wrapper, agent]),
+                                 {201: self.project, 370: self.project, 371: self.project})
+        self.assertEqual((terminal.kind, terminal.movable, terminal.agent_pid, terminal.nested_shells),
+                         ("claude", True, 371, (370,)))
         # A shell that is not part of this window's chain is not taken for one.
         ssh = proc(350, 201, "ssh", pgid=350)
         remote = proc(351, 350, "zsh", pgid=351)
         rows = terminal_window("ttys014", 201, foreground=[remote], extra=[ssh])
         [terminal] = self.listed(rows, {201: self.project})
         self.assertEqual((terminal.movable, terminal.nested_shells), (False, ()))
+
+    def test_prompt_text_never_becomes_a_flag(self):
+        # Exact argv: the prompt is one argument, whatever it says.
+        claude = proc(310, 201, "claude", pgid=310, args=("claude", "explain --dangerously-skip-permissions"))
+        self.claude_session(310)
+        [terminal] = self.listed(terminal_window("ttys011", 201, foreground=[claude]), {201: self.project})
+        self.assertEqual(terminal.command, f"claude --resume {CLAUDE_ID}")
+        # Flattened by `ps`, a prompt splits into words: reading stops at the first one.
+        self.assertEqual(th.resume_command("claude", CLAUDE_ID, ("claude", "--model", "opus", "explain",
+                                                                 "--dangerously-skip-permissions")),
+                         f"claude --resume {CLAUDE_ID} --model opus")
+        self.assertEqual(th.resume_command("claude", CLAUDE_ID, ("claude", "--", "--dangerously-skip-permissions")),
+                         f"claude --resume {CLAUDE_ID}")
+
+    def test_one_shot_runs_are_programs_not_agents(self):
+        for args in (("codex", "exec", "fix the build"), ("codex", "--yolo", "e", "x"), ("claude", "-p", "hi"),
+                     ("claude", "--print", "hi"), ("claude", "mcp", "list")):
+            agent = proc(310, 201, args[0], pgid=310, args=args)
+            self.claude_session(310)
+            [terminal] = self.listed(terminal_window("ttys011", 201, foreground=[agent]), {201: self.project})
+            self.assertEqual((terminal.kind, terminal.movable), ("busy", False), args)
+        # The npm package's own script names count, like terminal_agent's rules.
+        node = proc(310, 201, "node", pgid=310, args=("node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"))
+        self.assertEqual(th.agent_kind(node), "codex")
+
+    def test_a_claude_session_file_must_belong_to_this_very_process(self):
+        claude = proc(310, 201, "claude", pgid=310, started=NOW - 60, args=("claude",))
+        folder = self.home / ".claude" / "sessions"
+        folder.mkdir(parents=True)
+        stamp = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(NOW - 3600))      # an earlier process, same pid
+        (folder / "310.json").write_text(json.dumps({"pid": 310, "sessionId": CLAUDE_ID, "procStart": stamp}))
+        [terminal] = self.listed(terminal_window("ttys011", 201, foreground=[claude]), {201: self.project})
+        self.assertEqual((terminal.movable, terminal.session_id), (False, None))
+        for stamp in (time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(NOW - 60)),
+                      time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(NOW - 60))):         # how Claude Code writes it
+            (folder / "310.json").write_text(json.dumps({"pid": 310, "sessionId": CLAUDE_ID, "procStart": stamp, "kind": "interactive"}))
+            self.assertEqual(th.claude_session(claude, self.home), {"id": CLAUDE_ID, "working": False}, stamp)
+        # A background or one-shot session file is not an interactive prompt.
+        (folder / "310.json").write_text(json.dumps({"pid": 310, "sessionId": CLAUDE_ID, "procStart": stamp, "kind": "print"}))
+        self.assertIsNone(th.claude_session(claude, self.home))
+
+    def test_a_resumed_claude_resumes_even_where_ive_finds_no_transcript(self):
+        claude = proc(310, 201, "claude", pgid=310, args=("claude", "--resume", CLAUDE_ID))
+        self.claude_session(310, transcript=False)
+        [terminal] = self.listed(terminal_window("ttys011", 201, foreground=[claude]), {201: self.project})
+        self.assertEqual(terminal.command, f"claude --resume {CLAUDE_ID}")
+
+    def test_only_the_app_that_owns_the_tty_hosts_it(self):
+        # An IVE backend run from source in iTerm: its terminals sit under python, not iTerm.
+        iterm = proc(700, 1, "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        python = proc(701, 700, "/usr/bin/python3", "ttys040")
+        shell = proc(702, 701, "-zsh", "ttys041", tpgid=702)
+        self.assertEqual(self.listed([iterm, python, shell], {702: self.project}), [])
+        # iTerm runs each session under its own server process.
+        server = proc(710, 1, "/Users/max/Library/Application Support/iTerm2/iTermServer-3.5.4")
+        login = proc(711, 710, "/usr/bin/login", "ttys042")
+        shell = proc(712, 711, "-zsh", "ttys042", tpgid=712)
+        [terminal] = self.listed([server, login, shell], {712: self.project})
+        self.assertEqual((terminal.app, terminal.movable), ("iTerm", True))
+
+    def test_a_job_of_another_user_on_the_tty_keeps_it(self):
+        root_job = proc(380, 201, "/usr/bin/caffeinate", pgid=380, uid=0)
+        [terminal] = self.listed(terminal_window("ttys015", 201, extra=[root_job]), {201: self.project})
+        self.assertEqual((terminal.movable, terminal.reason), (False, "caffeinate still running in the background"))
+
+    def test_an_ive_terminal_whose_shell_was_replaced_is_busy(self):
+        rows = [proc(600, 1, "/Applications/IVE.app/Contents/Resources/backend/ive-backend"),
+                proc(601, 600, "/usr/bin/vim", "ttys050", tpgid=601)]          # `exec vim`
+        terminal = th.inspect_pid(601, FakeSystem(rows, {}, self.home))
+        self.assertEqual((terminal.kind, terminal.movable, terminal.reason), ("busy", False, "vim is running here"))
 
     def test_npm_installed_agents_are_recognised(self):
         node = proc(310, 201, "node", pgid=310, args=("node", "/opt/homebrew/bin/claude"))
@@ -327,7 +438,47 @@ class LiveProcessTests(unittest.TestCase):
         self.assertLess(time.monotonic() - begin, 3)
 
 
+class EndingTests(unittest.TestCase):
+    def test_a_pid_now_held_by_another_process_is_not_signalled(self):
+        child = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(child.kill)
+        time.sleep(0.2)
+        started = th.System().processes()[child.pid].started
+        self.assertTrue(th.end_process(child.pid, timeout=0.5, started=started - 3600))   # "gone"
+        self.assertIsNone(child.poll(), "the process that has the pid now was left alone")
+        # An agent that ignores the request is not forced.
+        stubborn = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"])
+        self.addCleanup(stubborn.kill)
+        time.sleep(0.5)
+        self.assertFalse(th.end_process(stubborn.pid, timeout=0.5, started=th.System().processes()[stubborn.pid].started,
+                                        force=False))
+        self.assertIsNone(stubborn.poll())
+
+    def test_a_program_started_after_the_scan_keeps_the_window(self):
+        vetted = th.Terminal(id="ttys060:801", tty="ttys060", shell_pid=801, app="Terminal", cwd="/", kind="shell",
+                             movable=True, vetted={800: NOW - 60, 801: NOW - 60})
+        rows = [proc(800, 1, "/usr/bin/login", "ttys060", started=NOW - 60),
+                proc(801, 800, "-zsh", "ttys060", tpgid=802, started=NOW - 60),
+                proc(802, 801, "vim", "ttys060", pgid=802, started=NOW)]                   # typed meanwhile
+        hung_up = []
+        with patch.object(th, "end_process", lambda pid, **kw: hung_up.append(pid) or True), \
+             patch.object(th, "write_notice", lambda tty, text: None):
+            self.assertFalse(th.end_outside(vetted, FakeSystem(rows, {}, Path("/"))))
+            self.assertEqual(hung_up, [])
+            self.assertTrue(th.end_outside(vetted, FakeSystem(rows[:2], {}, Path("/"))))
+            self.assertEqual(hung_up, [801])
+
+
 class CommandFileTests(unittest.TestCase):
+    def test_files_terminal_never_ran_do_not_linger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "ive-handoff-000000000000.command"
+            stale.write_text("export KEY=secret\n")
+            os.utime(stale, (time.time() - 600, time.time() - 600))
+            fresh = th.command_file(Path(tmp), tmp, None, "x")
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists())
+
     def test_the_command_file_opens_the_folder_runs_the_command_and_deletes_itself(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "it's a \"folder\" $(x)"
@@ -368,7 +519,8 @@ class RouteTests(tqs.QuickStartTests):
         self.handoff = SimpleNamespace(
             AGENTS=th.AGENTS, UUID_RE=th.UUID_RE, resume_command=th.resume_command, refusal=th.refusal,
             command_file=th.command_file, list_terminals=self.fake_list, inspect_pid=self.fake_inspect,
-            end_outside=self.ended.append, end_process=lambda pid: self.ended.append(pid) or True,
+            end_outside=lambda terminal: self.ended.append(terminal) or True,
+            end_agent=lambda terminal: self.ended.append(terminal.agent_pid) or True,
             close_terminal_tab=lambda app, tty: self.ended.append(("close", app, tty)),
             remember_start_dir=lambda sid, folder: self.start_dirs.__setitem__(sid, folder),
             open_in_terminal=lambda path: self.opened.append((path, path.read_text())),
@@ -404,7 +556,8 @@ class RouteTests(tqs.QuickStartTests):
         base = self.build_server()
         deps = dict(
             get_db=database.get_db, get_auth=lambda request: request.get("auth"), os=os, shlex=shlex, re=re,
-            _native_cli_launch=self.native_launch,
+            _native_cli_launch=self.native_launch, _handoff_lock=asyncio.Lock(),
+            _stop_session_expected=self.pty.stop_session,
             _handoff=self.handoff, pty_mgr=self.pty, broadcast=self.broadcast,
             _session_visible_to_request=lambda cfg, request: True,
             _session_cli_home=lambda cli, account: None,
@@ -412,7 +565,8 @@ class RouteTests(tqs.QuickStartTests):
             _QuickJsonRequest=base._QuickJsonRequest, _workspace_visible_to_auth=base._workspace_visible_to_auth,
             get_session_config=base.get_session_config,
         )
-        return tqs.server_objects("list_outside_terminals", "adopt_outside_terminal", "hand_out_session", **deps)
+        return tqs.server_objects("list_outside_terminals", "adopt_outside_terminal", "_adopt_outside_terminal",
+                                  "hand_out_session", "_hand_out_session", **deps)
 
     async def workspace(self, path):
         Path(path).mkdir(parents=True, exist_ok=True)
@@ -536,6 +690,44 @@ class RouteTests(tqs.QuickStartTests):
                       "--model opus --append-system-prompt 'You are an IVE worker. Commit with attribution.'\n", script)
         self.assertNotIn("bad key", script)
         self.assertEqual(self.launched, [sid])
+
+    async def test_what_cannot_continue_in_terminal_stays(self):
+        sid = await self.shell_session()
+        # The PTY runs, but what holds it cannot be inspected.
+        self.inside = None
+        response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": sid}))
+        self.assertEqual((response.status, tqs.payload(response)["error"]),
+                         (409, "IVE could not tell what runs in this terminal."))
+        # Already handed out: a retry opens nothing.
+        await self.db.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (sid,))
+        await self.db.commit()
+        response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": sid}))
+        self.assertEqual((response.status, tqs.payload(response)["error"]), (409, "This session already runs outside IVE."))
+        # An agent in IVE's sandbox, or one waiting for an answer.
+        import hooks
+        wid = await self.workspace(str(self.root / "sandboxed"))
+        await self.db.execute("UPDATE workspaces SET sandbox_type = 'seatbelt' WHERE id = ?", (wid,))
+        await self.db.commit()
+        response = await self.server.create_session(self.server._QuickJsonRequest(
+            tqs.FakeRequest(), {"workspace_id": wid, "cli_type": "claude", "name": "Agent"}))
+        agent = tqs.payload(response)["id"]
+        await self.db.execute("UPDATE sessions SET native_session_id = ? WHERE id = ?", (CLAUDE_ID, agent))
+        await self.db.commit()
+        response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": agent}))
+        self.assertEqual(response.status, 409)
+        self.assertIn("IVE's sandbox", tqs.payload(response)["error"])
+        with patch.object(hooks, "get_session_logical_status", lambda *a: "waiting"):
+            response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": agent}))
+        self.assertIn("is waiting for your answer", tqs.payload(response)["error"])
+        self.assertEqual((self.opened, self.launched), ([], []))
+        self.pty.stop_session.assert_not_awaited()
+
+    async def test_a_window_with_new_work_is_not_closed(self):
+        self.outside = [self.outside_terminal(str(self.root))]
+        self.handoff.end_outside = lambda terminal: self.ended.append(terminal) and False
+        response = await self.routes.adopt_outside_terminal(tqs.FakeRequest({"id": "ttys010:201"}))
+        self.assertEqual(response.status, 201, response.text)
+        self.assertEqual(self.ended, [self.outside[0]])          # no ("close", …) after it
 
     async def test_a_plain_shell_opens_terminal_in_its_current_folder(self):
         sid = await self.shell_session()

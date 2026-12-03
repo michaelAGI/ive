@@ -70,6 +70,34 @@ try {
     await panel.waitFor({ state: 'hidden' })
     assert.equal(await p.evaluate(() => document.activeElement?.hasAttribute('data-outside-terminals')), true)
 
+    // An interrupted drag ends cleanly: Escape mid-drag, or the window closes outside.
+    const dragRow = async (name) => {
+      const box = (await panel.locator('li', { hasText: name }).boundingBox())
+      await p.mouse.move(box.x + 60, box.y + box.height / 2)
+      await p.mouse.down()
+      await p.mouse.move(box.x + 20, box.y + 140, { steps: 5 })
+      await p.locator('.ive-outside-ghost').waitFor()
+    }
+    await door.click()
+    await dragRow('web')
+    await p.keyboard.press('Escape')
+    await panel.waitFor({ state: 'hidden' })
+    await p.locator('.ive-outside-ghost').waitFor({ state: 'detached' })
+    await p.mouse.up()
+    assert.equal(calls.length, 0, 'nothing moves after Escape')
+    await door.click()
+    await dragRow('web')
+    listed = [outside[1]]
+    await p.evaluate(() => window.dispatchEvent(new Event('focus')))      // the list refreshes
+    await p.locator('.ive-outside-ghost').waitFor({ state: 'detached' })
+    await p.mouse.up()
+    assert.equal(calls.length, 0, 'a terminal that closed outside is not adopted')
+    listed = outside
+    await p.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await panel.locator('li', { hasText: 'web' }).waitFor()
+    await p.mouse.click(400, 600)
+    await panel.waitFor({ state: 'hidden' })
+
     // Drag the Claude terminal from the list onto the first tab.
     await door.click()
     const row = panel.locator('li', { hasText: 'web' })
@@ -101,7 +129,7 @@ try {
     await p.mouse.move(build.x + build.width / 2, build.y + build.height / 2)
     await p.mouse.down()
     await p.mouse.move(build.x + build.width / 2 + 20, build.y + 40, { steps: 4 })
-    await p.mouse.move(1280 + 60, 300, { steps: 6 })
+    await p.mouse.move(1280, 300, { steps: 6 })          // the first point past the window
     await p.getByRole('status').filter({ hasText: 'Release to continue in Terminal' }).waitFor()
     assert.equal(await p.locator('.ive-terminal-tab.is-leaving').count(), 1)
     // The leaving tab is marked, not faded like a reorder drag.
@@ -155,6 +183,26 @@ try {
     assert.deepEqual(f.errors, [])
     await f.context.close()
     console.log(`ok ${engine} ${tag}`)
+  }
+
+  // No tab open at all: the bar still shows its door while a terminal outside can come in.
+  {
+    const f = await createTourFixture(browser, { theme: 'light', width: 1280, height: 800, settings: { product_tour_version: '2' },
+      workspaces: [{ id: 'w', name: 'Shop', path: '/Users/max/Projekte/shop' }], sessions: [],
+      storage: { 'ive.experience-mode.v1': { mode: 'dev' }, 'ive.operator-desk': { activeWorkspaceId: 'w', openTabs: [] } } })
+    let listed = outside
+    await f.page.route('**/api/terminals/outside', (route) => route.fulfill({ json: { terminals: listed } }))
+    await f.page.goto('http://ive-guide.test/')
+    await f.page.locator('[data-outside-terminals]').click()
+    await f.page.getByRole('dialog', { name: 'Terminals outside IVE' }).locator('li', { hasText: 'web' }).waitFor()
+    await f.page.keyboard.press('Escape')
+    listed = [outside[1]]                                   // nothing movable left: the bar goes
+    await f.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await f.page.locator('[data-terminal-tabs]').waitFor({ state: 'detached' })
+    // WebKit's home view logs its first requests as blocked by access control on every build.
+    assert.deepEqual(f.errors.filter((text) => !text.endsWith('due to access control checks.')), [])
+    await f.context.close()
+    console.log(`ok ${engine} empty workspace`)
   }
   console.log(JSON.stringify({ engine, passed: true }))
 } finally {

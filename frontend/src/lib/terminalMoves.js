@@ -65,7 +65,12 @@ export async function pullInTerminal(terminal, { target = null } = {}) {
     if (!session?.id) throw new Error(t('moves.pullFailed'))
     openShell(session)
     if (target?.id && target.id !== session.id) useStore.getState().moveTab(session.id, target.id, target.position)
-    if (result.command) typeIntoShellWhenReady(session.id, result.command)
+    if (result.command) {
+      // If the new terminal never became ready, say how to continue by hand.
+      typeIntoShellWhenReady(session.id, result.command).then((typed) => {
+        if (!typed) notify({ type: 'warning', message: t('moves.typeFailed', { command: result.command }) })
+      })
+    }
     useOutsideTerminals.setState((state) => ({ terminals: state.terminals.filter((item) => item.id !== terminal.id) }))
     return session
   } catch (error) {
@@ -104,5 +109,6 @@ export function handOutSession(sessionId) {
 
 /** True when a pointer position lies outside the IVE window. */
 export function outsideWindow(x, y) {
-  return x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight
+  // innerWidth/innerHeight are already past the last pixel of the window.
+  return x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight
 }

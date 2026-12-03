@@ -8808,6 +8808,10 @@ async def _start_shell_pty(session_id: str, config: dict, cols: int = 120, rows:
 
 import terminal_handoff as _handoff
 
+# One move at a time: two clicks (or two windows) never end or open the same
+# terminal twice.
+_handoff_lock = asyncio.Lock()
+
 
 async def list_outside_terminals(request: web.Request) -> web.Response:
     """GET /api/terminals/outside: terminal windows outside IVE."""
@@ -8828,6 +8832,11 @@ async def adopt_outside_terminal(request: web.Request) -> web.Response:
     terminal_id = body.get("id") if isinstance(body, dict) else None
     if not isinstance(terminal_id, str) or not terminal_id:
         return web.json_response({"error": "id required"}, status=400)
+    async with _handoff_lock:
+        return await _adopt_outside_terminal(request, terminal_id)
+
+
+async def _adopt_outside_terminal(request: web.Request, terminal_id: str) -> web.Response:
     terminals = await asyncio.to_thread(_handoff.list_terminals, exclude_under=(os.getpid(),))
     terminal = next((t for t in terminals if t.id == terminal_id), None)
     if not terminal:
@@ -8851,10 +8860,11 @@ async def adopt_outside_terminal(request: web.Request) -> web.Response:
 
     # End it outside first: an agent must save and quit before it resumes here.
     try:
-        await asyncio.to_thread(_handoff.end_outside, terminal)
+        window_ended = await asyncio.to_thread(_handoff.end_outside, terminal)
     except Exception as exc:
         return web.json_response({"error": f"{exc}. It stays in {terminal.app}."}, status=409)
-    _handoff.close_terminal_tab(terminal.app, terminal.tty)
+    if window_ended:
+        _handoff.close_terminal_tab(terminal.app, terminal.tty)
 
     # The same requests the New Terminal button makes: in the project that
     # holds the folder, else in the quick start folder.
@@ -8879,33 +8889,49 @@ async def adopt_outside_terminal(request: web.Request) -> web.Response:
 
 async def hand_out_session(request: web.Request) -> web.Response:
     """POST /api/sessions/{id}/hand-out: continue this terminal in Terminal."""
+    session_id = request.match_info["id"]
+    async with _handoff_lock:
+        return await _hand_out_session(request, session_id)
+
+
+async def _hand_out_session(request: web.Request, session_id: str) -> web.Response:
     import shell_session as _shell_session
     from config import DATA_DIR
-    session_id = request.match_info["id"]
     config = await get_session_config(session_id)
     if not config or not _session_visible_to_request(config, request):
         return web.json_response({"error": "session not found"}, status=404)
+    if config.get("archived") or config.get("is_external"):
+        # Already handed out (a retry) or popped out: it runs outside IVE already.
+        return web.json_response({"error": "This session already runs outside IVE."}, status=409)
     cli = (config.get("cli_type") or "claude").lower()
     cwd = config.get("workspace_path") or os.path.expanduser("~")
     command, kind = None, "shell"
     if _shell_session.is_shell_session(config):
-        pid = pty_mgr.get_pid(session_id)
+        pid = pty_mgr.get_pid(session_id) if pty_mgr.is_alive(session_id) else None
         info = await asyncio.to_thread(_handoff.inspect_pid, pid) if pid else None
+        if pid and not info:
+            return web.json_response({"error": "IVE could not tell what runs in this terminal."}, status=409)
         if info:
             if not info.movable:
                 return web.json_response({"error": _handoff.refusal(info, again="drag the tab out")}, status=409)
             cwd, kind, command = info.cwd or cwd, info.kind, info.command
-            if info.agent_pid and not await asyncio.to_thread(_handoff.end_process, info.agent_pid):
+            if info.agent_pid and not await asyncio.to_thread(_handoff.end_agent, info):
                 return web.json_response({"error": f"{_handoff.AGENTS[kind]} did not quit."}, status=409)
     elif cli in _handoff.AGENTS:
         native = config.get("native_session_id")
         if not native or not _handoff.UUID_RE.match(native):
             return web.json_response({"error": "This session has no conversation to continue yet."}, status=409)
         from hooks import get_session_logical_status
-        if pty_mgr.is_alive(session_id) and get_session_logical_status(session_id, True, "idle") == "running":
-            # Stopping it now would cut the turn off halfway.
-            return web.json_response({"error": f"{_handoff.AGENTS[cli]} is still working. "
+        state = get_session_logical_status(session_id, True, "idle") if pty_mgr.is_alive(session_id) else "idle"
+        if state in ("running", "waiting"):
+            # Stopping it now would cut the turn (or an open question) off halfway.
+            doing = "is still working" if state == "running" else "is waiting for your answer"
+            return web.json_response({"error": f"{_handoff.AGENTS[cli]} {doing}. "
                                                "Drag the tab out again when it is done."}, status=409)
+        if str(config.get("sandbox_type") or "none").strip().lower() != "none":
+            # Terminal would run it without IVE's sandbox.
+            return web.json_response({"error": "This session runs in IVE's sandbox, which Terminal cannot keep. "
+                                               "It stays in IVE."}, status=409)
         # Started the way IVE starts it (account, model, IVE's system prompt), so
         # the conversation resumes as it was; see _native_cli_launch.
         argv, env, folder = await _native_cli_launch(config, session_id)
@@ -8915,7 +8941,7 @@ async def hand_out_session(request: web.Request) -> web.Response:
         assignments = [f"{key}={shlex.quote(str(value))}" for key, value in env.items()
                        if value is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)]
         kind, command = cli, " ".join([*assignments, shlex.join(argv)])
-        await pty_mgr.stop_session(session_id)
+        await _stop_session_expected(session_id)
     else:
         return web.json_response({"error": "This session cannot open outside IVE."}, status=400)
     if not os.path.isdir(cwd):
@@ -8929,7 +8955,7 @@ async def hand_out_session(request: web.Request) -> web.Response:
         logger.warning("Opening Terminal for %s failed: %s", session_id[:8], exc)
         return web.json_response({"error": "Terminal could not be opened."}, status=502)
     if pty_mgr.is_alive(session_id):
-        await pty_mgr.stop_session(session_id)
+        await _stop_session_expected(session_id)
     db = await get_db()
     try:
         await db.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
@@ -23863,6 +23889,9 @@ async def _native_cli_launch(config: dict, session_id: str) -> tuple[list[str], 
         else:
             _ensure_native_resume_files(profile_id, native_sid, workspace_path, profile_env)
             session_obj.set(Feature.RESUME_ID, native_sid)
+        if profile_id == "claude" and config.get("_resume_worktree_path"):
+            # It resumes inside the saved worktree; --worktree would create another one.
+            session_obj.set(Feature.WORKTREE, False)
 
     # Minimal system prompt for pop-out (guidelines omitted — user manages their own).
     # We MUST append the prompt even when resuming, because Claude Code does not
