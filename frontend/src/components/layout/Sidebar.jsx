@@ -18,6 +18,7 @@ import { sessionStateOf } from '../../lib/sessionVocabulary'
 import { formatElapsed } from '../../lib/sessionRuntime'
 import { deleteSessionWithConfirm, deleteWorkspaceWithConfirm } from '../../lib/sessionActions'
 import SessionContextMenu from '../shell/SessionContextMenu'
+import { useOutsideTerminals } from '../../lib/terminalMoves'
 import StatusDot from '../ui/StatusDot'
 import VoiceControl from './VoiceControl'
 import { resolveExtensionPanel } from '../../lib/extensionRegistry'
@@ -428,6 +429,8 @@ export default function Sidebar({ filter = '' }) {
   const workStartedAt = useStore((s) => s.sessionWorkStartedAt)
   const activeSessionId = useStore((s) => s.activeSessionId)
   const openTabs = useStore((s) => s.openTabs)
+  // Sessions on their way to Terminal say so in their row, with or without a tab.
+  const goingOut = useOutsideTerminals((s) => s.leaving)
   const planWaiting = useStore((s) => s.planWaiting)
   const sessionActivity = useStore((s) => s.sessionActivity)
   const compactionState = useStore((s) => s.compactionState)
@@ -764,6 +767,7 @@ export default function Sidebar({ filter = '' }) {
                   const statusMeta = sessionStateOf(session, sessionStarted)
                   const sessionModelLabel = getSessionModelLabel(session)
                   const isOpenTab = openTabs.includes(session.id)
+                  const isGoingOut = !!goingOut[session.id]
                   return (
                   <div key={session.id} data-session-id={session.id}>
                   <div
@@ -822,8 +826,9 @@ export default function Sidebar({ filter = '' }) {
                     }}
                     onDragEnd={() => { setSessDrag(null); setSessDropKey(null) }}
                     data-reorder-session={session.id}
+                    aria-busy={isGoingOut || undefined}
                     className={`x-session-card group${activeSessionId === session.id ? ' is-active' : ''}${isOpenTab ? ' is-open' : ''}${isSessDragOver ? ' is-drop-target' : ''}`}
-                    title={`${session.name} · ${statusMeta.label}${statusMeta.detail ? ` · ${statusMeta.detail}` : ''}${sessionModelLabel ? ` · ${sessionModelLabel}` : ''} · drag onto a sibling to reorder`}
+                    title={`${session.name} · ${isGoingOut ? t('moves.onItsWay') : statusMeta.label}${statusMeta.detail ? ` · ${statusMeta.detail}` : ''}${sessionModelLabel ? ` · ${sessionModelLabel}` : ''} · drag onto a sibling to reorder`}
                   >
                     {/* Status dot, or the merge checkbox on hover / while selecting */}
                     <div className="shrink-0 w-3.5 h-3.5 flex items-center justify-center relative">
@@ -884,7 +889,7 @@ export default function Sidebar({ filter = '' }) {
                           the row title attribute keeps them for a hover. */}
                       {/* The status word: read by screen readers and e2e, shown on hover. */}
                       <div className={`x-session-status ${statusMeta.textClass}`} data-session-state={statusMeta.state} title={statusMeta.detail || undefined}>
-                        <span>{statusMeta.state==='waiting'?'Needs your reply':statusMeta.label}</span><span className="ive-session-age">{relativeActivity(session)}</span>
+                        <span>{isGoingOut ? t('moves.onItsWay') : statusMeta.state==='waiting'?'Needs your reply':statusMeta.label}</span>{!isGoingOut && <span className="ive-session-age">{relativeActivity(session)}</span>}
                         {statusMeta.detail && <span className="x-session-status-detail">· {statusMeta.detail}</span>}
                       </div>
                     </div>

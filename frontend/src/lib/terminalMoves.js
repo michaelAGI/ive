@@ -80,7 +80,23 @@ export async function pullInTerminal(terminal, { target = null } = {}) {
   }
 }
 
+/** A notice's button that copies the command to run by hand. A notice with a
+ *  button shows its whole text and names its session, so the command is never
+ *  folded away. If copying fails the notice stays: the command can be read off it. */
+const copyCommand = (command) => ({
+  label: t('moves.copyCommand'),
+  onClick: async () => {
+    try { await navigator.clipboard.writeText(command) } catch { return false }
+    return true
+  },
+})
+
 const handingOut = new Map()
+
+/** True while a session is on its way to Terminal: it can neither be closed nor moved again. */
+export const isLeaving = (sessionId) => !!useOutsideTerminals.getState().leaving[sessionId]
+/** The same for a component, which re-renders when the move starts and ends. */
+export const useLeaving = (sessionId) => useOutsideTerminals((state) => !!state.leaving[sessionId])
 
 /** End an IVE terminal and continue it in a new Terminal window. */
 export function handOutSession(sessionId) {
@@ -100,11 +116,16 @@ export function handOutSession(sessionId) {
       const result = await api.handOutSession(sessionId)
       useStore.getState().setSessionArchived(sessionId, 1)
       useStore.getState().closeTab(sessionId)
-      notify({ type: 'success', message: t(result?.kind && result.kind !== 'shell' ? 'moves.handedOutAgent' : 'moves.handedOut',
+      // `choose`: Codex shows its own list in Terminal instead of continuing one conversation.
+      notify({ type: 'success', message: t(result?.choose ? 'moves.handedOutPick'
+        : result?.kind && result.kind !== 'shell' ? 'moves.handedOutAgent' : 'moves.handedOut',
         { name: session?.name || t('moves.terminal'), app: result?.app || 'Terminal' }) })
       return true
     } catch (error) {
-      notify({ type: 'warning', message: error?.message || t('moves.handOutFailed') })
+      // The backend names the command when the agent did not continue by itself.
+      const command = typeof error?.body?.command === 'string' ? error.body.command : ''
+      notify({ type: 'warning', message: error?.message || t('moves.handOutFailed'),
+        ...(command ? { sessionId, action: copyCommand(command) } : {}) })
       return false
     } finally {
       setLeaving(false)
@@ -113,6 +134,22 @@ export function handOutSession(sessionId) {
   handingOut.set(sessionId, operation)
   operation.finally(() => handingOut.delete(sessionId))
   return operation
+}
+
+// Why the backend did not continue a pulled-in terminal's agent by itself.
+const MOVE_NOTICES = { in_use: 'moves.inUse', maybe_open: 'moves.maybeOpen', by_hand: 'moves.byHand' }
+
+/** The backend did not continue a pulled-in terminal's agent itself (the
+ *  terminal was already in use, the conversation may be open in another
+ *  Codex, or the shell was not ready): say how to continue by hand. */
+export function handleMoveNotice(data) {
+  const text = MOVE_NOTICES[data?.reason]
+  if (!text || typeof data.command !== 'string' || !data.command) return
+  const reason = `terminal_move_${data.reason}`
+  const store = useStore.getState()
+  if (store.notifications?.some((n) => n.sessionId === data.session_id && n.reason === reason)) return
+  notify({ sessionId: data.session_id, type: 'warning', reason,
+    message: t(text, { command: data.command }), action: copyCommand(data.command) })
 }
 
 /** True when a pointer position lies outside the IVE window. */

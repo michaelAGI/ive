@@ -6,7 +6,7 @@ import { closeSession, deleteSessionWithConfirm } from '../../lib/sessionActions
 import { requestSessionRename } from '../../lib/sessionRename'
 import useEscapeToClose from '../../hooks/useEscapeToClose'
 import { t } from '../../lib/i18n'
-import { handOutSession } from '../../lib/terminalMoves'
+import { handOutSession, isLeaving } from '../../lib/terminalMoves'
 
 // The session menu, in one place: the project tree (right-click or "…"),
 // board tiles and cards (useSessionChipMenu). Open, Rename, Clone, Learn
@@ -143,7 +143,7 @@ export default function SessionContextMenu({ x, y, session, onClose, onOpenSumma
   const handleHandOut = () => { close(); handOutSession(session.id) }
 
   const isRunning = session.status === 'running'
-  const canHandOut = !conversation && !session.archived && ['shell', 'claude', 'codex'].includes((session.cli_type || 'claude').toLowerCase())
+  const canHandOut = !conversation && !session.archived && !isLeaving(session.id) && ['shell', 'claude', 'codex'].includes((session.cli_type || 'claude').toLowerCase())
   const items = [
     { icon: ExternalLink, label: 'Open', action: handleOpen },
     { icon: Pencil, label: 'Rename', action: handleRename },

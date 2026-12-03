@@ -5,6 +5,7 @@ import fcntl
 import logging
 import os
 import pty
+import re
 import signal
 import struct
 import termios
@@ -40,6 +41,16 @@ def prepare_terminal_env(inherited: dict, extra: dict, cmd_binary: str,
     return env
 
 
+# What a terminal sends without anyone touching a key: answers to the program's
+# questions (cursor position, device attributes, colours, modes, settings) and
+# focus reports. Everything else that is written to a PTY is somebody's input.
+_TERMINAL_REPORT = re.compile(
+    rb"(?:\x1b\[[?>]?[0-9;]*(?:[Rcn]|\$y)"        # CPR, DA, DSR, DECRPM
+    rb"|\x1b\[[IO]"                               # focus in, focus out
+    rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"       # OSC answers (colours)
+    rb"|\x1bP[^\x1b]*\x1b\\)+")                  # DCS answers (DECRQSS, XTGETTCAP)
+
+
 class PTYSession:
     def __init__(self, session_id: str, workspace_path: str,
                  cols: int = 120, rows: int = 40, cmd_args: list[str] | None = None,
@@ -60,6 +71,7 @@ class PTYSession:
         self.pid: Optional[int] = None
         self._alive = False
         self.last_submit_at = 0.0
+        self.input_count = 0          # what was typed or pasted (not the terminal's own replies)
         # Egress proxy handle (Wave 5). Started lazily inside
         # wrap_command_for_sandbox (docker tier) only when EGRESS_PROXY_ENFORCE
         # is on; torn down by this session on close. None in the default path.
@@ -353,6 +365,10 @@ class PTYSession:
             self._input_queue.put_nowait(bytes(data))
             if b"\r" in data or b"\n" in data:
                 self.last_submit_at = time.time()
+            if data and not _TERMINAL_REPORT.fullmatch(data):
+                # Everything but what the terminal says by itself: also an arrow key,
+                # which puts an earlier command on the line.
+                self.input_count += 1
             return True
         except asyncio.QueueFull:
             logger.warning("PTY input queue full: session=%s", self.session_id)
@@ -618,6 +634,11 @@ class PTYManager:
     def write(self, session_id: str, data: bytes):
         s = self._sessions.get(session_id)
         return s.write(data) if s else False
+
+    def input_count(self, session_id: str) -> int:
+        """How often something was typed or pasted into this terminal so far."""
+        s = self._sessions.get(session_id)
+        return s.input_count if s else 0
 
     def get_last_submit_at(self, session_id: str) -> float:
         s = self._sessions.get(session_id)

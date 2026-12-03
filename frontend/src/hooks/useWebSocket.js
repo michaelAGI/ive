@@ -18,6 +18,7 @@ import { handleTerminalError } from '../lib/terminalErrors'
 import { handleSessionError } from '../lib/sessionErrors'
 import { handleCoordinationEvent, handleStartupBlockerNotice } from '../lib/coordinationEvents'
 import { handleGlobalEvent } from '../lib/globalEvents'
+import { handleMoveNotice } from '../lib/terminalMoves'
 
 const badThinkingSignatureHandled = new Set()
 
@@ -518,6 +519,12 @@ export default function useWebSocket() {
             // Setup / trust / update prompts swallowed the keystroke: say why once.
             handleStartupBlockerNotice(useStore.getState(), sid, data)
             handleTerminalError(useStore.getState(), sid, data, terminalWriters.get(sid))
+            break
+          }
+
+          case 'terminal_move_notice': {
+            // A pulled-in terminal whose agent the backend did not continue itself.
+            handleMoveNotice(data)
             break
           }
 

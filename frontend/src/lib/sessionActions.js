@@ -2,6 +2,7 @@ import { offerUndo } from './undoAction'
 import { api } from './api'
 import useStore from '../state/store'
 import { create } from 'zustand'
+import { isLeaving } from './terminalMoves'
 
 const closing = new Map()
 const continuing = new Map()
@@ -24,6 +25,8 @@ export function continueSession(sessionId, contextMode = 'handoff') {
 // conversation; only the separately confirmed Delete action removes history.
 export function closeSession(sessionId) {
   if (!sessionId || !useStore.getState().sessions[sessionId]) return Promise.resolve(false)
+  // On its way to Terminal: that move closes it, or it stays when the move fails.
+  if (isLeaving(sessionId)) return Promise.resolve(false)
   if (closing.has(sessionId)) return closing.get(sessionId)
   const operation = (async () => {
     const session = useStore.getState().sessions[sessionId]
@@ -57,7 +60,7 @@ let deletionResult = null
 
 export function deleteSessionWithConfirm(sessionId) {
   const session = useStore.getState().sessions[sessionId]
-  if (!session) return Promise.resolve(false)
+  if (!session || isLeaving(sessionId)) return Promise.resolve(false)
   return requestDeletion({ kind: 'session', id: sessionId, name: session.name || sessionId })
 }
 

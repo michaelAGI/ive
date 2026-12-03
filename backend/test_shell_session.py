@@ -5,6 +5,8 @@ real login shell with a temp HOME. Never starts the server or an agent CLI.
 """
 import asyncio
 import os
+import shlex
+import subprocess
 import tempfile
 import time
 import unittest
@@ -268,8 +270,12 @@ class ShellCreateTests(unittest.IsolatedAsyncioTestCase):
 class ShellStartTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_runs_login_shell_without_agent_assembly(self):
         typed = []
-        pty = SimpleNamespace(start_session=AsyncMock(), is_alive=lambda sid: True,
-                              get_shell_activity=lambda sid: "idle",
+        used = {"count": 0, "activity": "idle"}       # what the user did in the terminal meanwhile
+        shell = {"pid": None}                         # the process that stands in for the tab's shell
+        screen = {"text": "max@mac shop % "}          # what the terminal shows
+        pty = SimpleNamespace(start_session=AsyncMock(), is_alive=lambda sid: True, get_pid=lambda sid: shell["pid"],
+                              get_shell_activity=lambda sid: used["activity"],
+                              input_count=lambda sid: used["count"],
                               write=lambda sid, data: typed.append((sid, data)) or True)
         handoff = Path(self.enterContext(tempfile.TemporaryDirectory())) / "handoff"
         broadcast = AsyncMock()
@@ -284,7 +290,7 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
             os=os, time=time, pty_mgr=pty, broadcast=broadcast, _shell_session=shell_session,
             _handoff_dir=lambda: handoff, _arrivals_running=set(),
             _terminal_identity_env=lambda sid: dict(identity, **{shell_session.TERMINAL_ID_ENV: sid}),
-            capture_proc=SimpleNamespace(clear_buffer=lambda sid: None, get_buffer=lambda sid, lines: "max@mac shop % "),
+            capture_proc=SimpleNamespace(clear_buffer=lambda sid: None, get_buffer=lambda sid, lines: screen["text"]),
             _session_cli_type_cache=cache, _pty_start_time=start_times,
             mark_pty_started=lambda sid, mode: (started.append((sid, mode)), start_times.__setitem__(sid, 1)),
             _mark_session_pty_started=AsyncMock(),
@@ -326,15 +332,24 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
             return pty.start_session.await_args[0][1]
 
         self.assertEqual(typed, [])
+        elsewhere = []                                # resume commands whose conversation is open somewhere
+        self.enterContext(patch.object(terminal_handoff, "runs_already", lambda command: command in elsewhere))
         with tempfile.TemporaryDirectory() as moved:
             moved_terminal = terminal_handoff.Terminal(
                 id="ttys010:201", tty="ttys010", shell_pid=201, app="Terminal", cwd=moved, kind="claude", movable=True,
-                agent_pid=None, command="claude --resume 2916a032-e62c-43f3-9f8a-76c97e6742d2")
+                agent_pid=None, command="claude --resume 0a1b2c3d-1111-4222-8333-444455556666")
+            def shell_in(folder):
+                child = subprocess.Popen(["sleep", "60"], cwd=folder)
+                self.addCleanup(child.wait)
+                self.addCleanup(child.kill)
+                shell["pid"] = child.pid
+
+            shell_in(moved)
             # The backend continues the agent itself: no window has to be there to type it.
             terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
             terminal_handoff.confirm_arrival(handoff, "s1")
             self.assertEqual(await start(), moved)
-            self.assertEqual(typed, [("s1", b"claude --resume 2916a032-e62c-43f3-9f8a-76c97e6742d2\r")])
+            self.assertEqual(typed, [("s1", b"claude --resume 0a1b2c3d-1111-4222-8333-444455556666\r")])
             self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
             # Once: the next shell of the same tab is back in the project, and types nothing.
             self.assertEqual(await start(), tempfile.gettempdir())
@@ -346,6 +361,64 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
             await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"), patience=0.3)
             self.assertEqual(len(typed), 1)
             self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+            # A tab left over from an interrupted move, opened after the conversation was continued
+            # by hand somewhere else: it is not opened a second time.
+            moved_terminal.agent_pid = None
+            terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+            terminal_handoff.confirm_arrival(handoff, "s1")
+            elsewhere.append(moved_terminal.command)
+            await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"))
+            self.assertEqual(len(typed), 1)
+            self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+            elsewhere.clear()
+            # The user was faster and already works in the new terminal (typed something, or a
+            # program runs): the command would land in that. It is shown instead of typed.
+            for change in ({"count": 1}, {"activity": "working"}):
+                terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+                terminal_handoff.confirm_arrival(handoff, "s1")
+                broadcast.reset_mock()
+                task = asyncio.create_task(server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1")))
+                await asyncio.sleep(0.05)
+                used.update(change)
+                await asyncio.wait_for(task, 20)
+                self.assertEqual(len(typed), 1)
+                self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+                broadcast.assert_awaited_with({"type": "terminal_move_notice", "session_id": "s1", "reason": "in_use",
+                                               "command": moved_terminal.command})
+                used.update(count=0, activity="idle")
+            # A Codex opened since may show the conversation (`codex resume` and a pick): the leftover tab
+            # does not open it a second time by itself, and says how to.
+            terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+            terminal_handoff.confirm_arrival(handoff, "s1")
+            broadcast.reset_mock()
+            with patch.object(terminal_handoff, "may_run_already", lambda command, folder, since: since is not None):
+                await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"))
+            self.assertEqual(len(typed), 1)
+            self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+            broadcast.assert_awaited_with({"type": "terminal_move_notice", "session_id": "s1", "reason": "maybe_open",
+                                           "command": moved_terminal.command})
+            # The shell never came to rest at a prompt (login files that take forever): nothing is typed
+            # blindly, the command is shown instead.
+            terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+            terminal_handoff.confirm_arrival(handoff, "s1")
+            broadcast.reset_mock()
+            screen["text"] = ""
+            await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"), prompt_wait=0.6)
+            screen["text"] = "max@mac shop % "
+            self.assertEqual(len(typed), 1)
+            self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+            broadcast.assert_awaited_with({"type": "terminal_move_notice", "session_id": "s1", "reason": "by_hand",
+                                           "command": moved_terminal.command})
+            # The shell is not in the folder the terminal came from (a `cd` in the login files, or the
+            # folder is gone and the shell started elsewhere): the command goes there first, and
+            # does not run if it cannot.
+            shell_in(tempfile.gettempdir())
+            terminal_handoff.remember_arrival(handoff, "s1", moved_terminal)
+            terminal_handoff.confirm_arrival(handoff, "s1")
+            await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"))
+            self.assertEqual(typed[1:], [("s1", f"cd -- {shlex.quote(moved)} && {moved_terminal.command}\r".encode())])
+            self.assertIsNone(terminal_handoff.arrival(handoff, "s1"))
+            await server._autostart_session_pty("s1", cols=100, rows=30)
         broadcast.assert_awaited_with({"session_id": "s1", "type": "status", "status": "idle",
                                       "agentState": "idle", "terminal_activity": "idle", "pty_alive": True})
 

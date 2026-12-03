@@ -76,6 +76,9 @@ export default function TerminalTabs() {
   const outsideReady = useOutsideTerminals((s) => s.terminals.some((item) => item.movable))
   const goingOut = useOutsideTerminals((s) => s.leaving)
   const goingOutId = tabs.find((session) => goingOut[session.id])?.id
+  const goingOutName = sessions[goingOutId]?.name || t('moves.terminal')
+  // Only the name gives way in a narrow bar: the sentence around it stays readable.
+  const [goingOutLead, goingOutTail = ''] = t('moves.movingOut', { name: '\n' }).split('\n')
   // One open chat is the common case: the conversation starts right under the
   // header, like a chat app. The bar appears for terminals and once a second
   // tab is open (the sidebar and Command-1..9 still switch sessions).
@@ -89,20 +92,24 @@ export default function TerminalTabs() {
           const project = workspaces.find((w) => w.id === session.workspace_id)
           const shortcut = index < 9 ? formatKeyCombo(getTabSwitchCombo(String(index + 1))) : ''
           const combo = index < 9 ? getTabSwitchCombo(String(index + 1)) : null
+          // On its way to Terminal: it can be looked at, not closed or dragged out again.
+          const busy = !!goingOut[session.id]
           return <div key={session.id}
-            className={`ive-terminal-tab${selected ? ' is-active' : ''}${dragId === session.id ? ' is-dragging' : ''}${leaving === session.id ? ' is-leaving' : ''}${goingOut[session.id] ? ' is-going-out' : ''}${drop?.id === session.id && dragId !== session.id ? ` is-drop-${drop.position}` : ''}`}
+            className={`ive-terminal-tab${selected ? ' is-active' : ''}${dragId === session.id ? ' is-dragging' : ''}${leaving === session.id ? ' is-leaving' : ''}${busy ? ' is-going-out' : ''}${drop?.id === session.id && dragId !== session.id ? ` is-drop-${drop.position}` : ''}`}
             role="presentation">
             <button type="button" role="tab" data-tab-id={session.id} data-chrome-button
-              ref={session.id === activeId ? activeRef : null} aria-selected={selected}
+              ref={session.id === activeId ? activeRef : null} aria-selected={selected} aria-busy={busy || undefined}
               aria-keyshortcuts={combo ? `${combo.ctrl ? 'Control' : 'Meta'}+${index + 1}` : undefined}
               tabIndex={session.id === activeId || (!activeId && index === 0) ? 0 : -1}
-              title={[session.name, project?.path, shortcut, `Drag to reorder (or Alt+Shift+Left/Right), ${t('moves.dragOut')}`].filter(Boolean).join(' · ')}
+              title={busy ? t('moves.movingOut', { name: session.name || t('moves.terminal') })
+                : [session.name, project?.path, shortcut, `Drag to reorder (or Alt+Shift+Left/Right), ${t('moves.dragOut')}`].filter(Boolean).join(' · ')}
               // Pointer dragging also works in the desktop app, whose native
               // Finder-file handler consumes HTML5 drag/drop events.
               draggable={false}
               onPointerDown={(event) => {
                 if (event.button !== 0) return
                 suppressClick.current = false
+                if (busy) return
                 dragging.current = { id: session.id, pointerId: event.pointerId, element: event.currentTarget,
                   startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false }
                 event.currentTarget.setPointerCapture(event.pointerId)
@@ -170,14 +177,16 @@ export default function TerminalTabs() {
               <span>{session.name || (isShellSession(session) ? 'Terminal' : 'Session')}</span>
               {shortcut && <kbd className="ive-terminal-tab-shortcut" aria-hidden="true">{shortcut}</kbd>}
             </button>
-            <SessionCloseButton sessionId={session.id} name={session.name} />
+            <SessionCloseButton sessionId={session.id} name={session.name} disabled={busy} />
           </div>
         })}
       </div>
       {(leaving || goingOutId) && (
-        <div className="ive-tab-leaving" role="status">
+        <div className="ive-tab-leaving" role="status"
+          title={leaving ? t('moves.releaseOut') : t('moves.movingOut', { name: goingOutName })}>
           <SquareArrowOutUpRight size={14} aria-hidden="true" />
-          {leaving ? t('moves.releaseOut') : t('moves.movingOut', { name: sessions[goingOutId]?.name || t('moves.terminal') })}
+          {leaving ? <span className="ive-tab-leaving-cut">{t('moves.releaseOut')}</span>
+            : <><span>{goingOutLead}</span><span className="ive-tab-leaving-cut">{goingOutName}</span><span>{goingOutTail}</span></>}
         </div>
       )}
       <OutsideTerminals targetAt={targetAt} onTarget={setDrop} />

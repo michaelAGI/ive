@@ -17,8 +17,9 @@ import TerminalTokenBadge from './TerminalTokenBadge'
 import { getMessageMarkers, getCliCapability, getPermissionModesForCli } from '../../lib/constants'
 import { sendTerminalCommand, cancelQueuedCommand } from '../../lib/terminal'
 import { api } from '../../lib/api'
+import { useLeaving } from '../../lib/terminalMoves'
 import { getSessionStatusMeta, hasSessionStarted, getSessionDisplayStatus, isShellSession, getShellStatusMeta } from '../../lib/sessionStatus'
-import { useT } from '../../lib/i18n'
+import { useT, t as translate } from '../../lib/i18n'
 import '../../lib/i18n/shell'
 import { ANSI_KEYS, useTerminalColors } from '../../lib/terminalTheme'
 import useEscapeToClose from '../../hooks/useEscapeToClose'
@@ -171,7 +172,9 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
   const cliType = useStore((s) => s.sessions[sessionId]?.cli_type || 'claude')
   const isExternal = useStore((s) => !!s.sessions[sessionId]?.is_external)
   const sessionName = useStore((s) => s.sessions[sessionId]?.name || '')
-  const isExited = sessionStatus === 'exited'
+  // On its way to Terminal the process is ended on purpose: no restart is offered then.
+  const leavingForTerminal = useLeaving(sessionId)
+  const isExited = sessionStatus === 'exited' && !leavingForTerminal
   const sessionHasStarted = hasSessionStarted(session, sessionStarted)
   // A plain terminal (cli_type "shell") is Running or Exited, never Working.
   const isShell = isShellSession(session)
@@ -2175,6 +2178,8 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
               }}
               placeholder={isReadOnly
                 ? "Add a note to your Brainstormer..."
+                : leavingForTerminal
+                  ? translate('moves.onItsWay')
                 : sessionStatus === 'exited'
                   ? "Process offline. Click above to restart."
                   : "Type a task or instruction..."}

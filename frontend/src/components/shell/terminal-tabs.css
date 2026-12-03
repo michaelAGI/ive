@@ -16,8 +16,13 @@
 .ive-terminal-tabs > button { margin-left: 5px; flex-shrink: 0; }
 .ive-terminal-tab.is-dragging.is-leaving { opacity: 1; background: color-mix(in srgb, var(--x-accent) 12%, transparent); color: var(--x-accent-ink); }
 /* On its way to Terminal: IVE waits for Terminal to confirm before the tab goes. */
-.ive-terminal-tab.is-going-out { background: color-mix(in srgb, var(--x-accent) 12%, transparent); color: var(--x-accent-ink); cursor: progress; }
-.ive-tab-leaving { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 8px; font: 500 12px/1.4 var(--font-sans); color: var(--x-accent-ink); white-space: nowrap; }
+.ive-terminal-tab.is-going-out { background: color-mix(in srgb, var(--x-accent) 12%, transparent); color: var(--x-accent-ink); }
+.ive-terminal-tab.is-going-out > [role="tab"], .ive-terminal-tab.is-going-out > [role="tab"]:active { cursor: progress; }
+/* The status never takes more than part of the bar: a long name is cut, the full text is its title. */
+.ive-tab-leaving { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 45%; margin-left: 8px; overflow: hidden; font: 500 12px/1.4 var(--font-sans); color: var(--x-accent-ink); white-space: pre; }
+.ive-tab-leaving svg { flex-shrink: 0; margin-right: 6px; }
+.ive-tab-leaving span { flex-shrink: 0; }
+.ive-tab-leaving .ive-tab-leaving-cut { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Terminals outside IVE: a list under the tab bar's button, rows drag into the bar. */
 .ive-outside { position: relative; flex-shrink: 0; margin-left: 5px; }
@@ -35,6 +40,8 @@
 .ive-outside-text strong, .ive-outside-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ive-outside-text strong { font-size: 13px; font-weight: 550; }
 .ive-outside-text span { font-size: 11px; color: var(--x-muted); }
+/* A sentence, not a path: it takes a second line before it is cut. */
+.ive-outside-text .ive-outside-note { white-space: normal; overflow-wrap: anywhere; }
 .ive-outside-panel button.ive-outside-bring { flex-shrink: 0; min-width: 74px; padding: 4px 10px; border: 1px solid var(--x-line); border-radius: 7px; font-size: 12px; color: var(--x-ink); }
 .ive-outside-panel button.ive-outside-bring:hover { background: var(--x-hover); }
 .ive-outside-panel button.ive-outside-bring:focus-visible { outline: 1px solid var(--x-focus); outline-offset: 1px; }

@@ -6143,6 +6143,10 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                         ws, request, cfg, "input"
                     ):
                         continue
+                    if session_id in _leaving:
+                        # On its way to Terminal: what is typed now would be lost with
+                        # the tab, or run in a shell IVE is about to end.
+                        continue
                     if _shell_session.is_shell_session(cfg):
                         # Plain terminal: keystrokes go straight to the shell.
                         # No prompt expansion, /login interception, branch or
@@ -8765,16 +8769,20 @@ def _terminal_identity_env(session_id: str) -> dict:
 _arrivals_running: set[str] = set()
 
 
-async def _finish_arrival(session_id: str, entry: dict, *, patience: float = 30.0) -> None:
+async def _finish_arrival(session_id: str, entry: dict, *, patience: float = 30.0,
+                          prompt_wait: float = 15.0) -> None:
     """The first shell of a pulled-in terminal continues its agent, once.
 
     The backend types the command itself, so it happens whether or not the
     window that asked for the move is still there (reloaded, closed, IVE
     restarted): the record stays until the command was handed to a shell.
+    It is typed only into a shell nobody has used yet, and only while the
+    conversation is not open anywhere else.
     """
     import terminal_handoff as _terminal_handoff
     folder = _handoff_dir()
     try:
+        typed = 0                                           # this shell was just started: whatever is typed is the user's
         command = None
         if entry.get("command"):
             # Started while the move is still ending the agent outside: wait for it.
@@ -8793,16 +8801,54 @@ async def _finish_arrival(session_id: str, entry: dict, *, patience: float = 30.
             # A plain shell, or an agent that still runs outside (the move never happened).
             _terminal_handoff.forget_arrival(folder, session_id)
             return
-        # Type once the shell has drawn its prompt and stays quiet.
-        seen, since, deadline = None, time.monotonic(), time.monotonic() + 15
-        while time.monotonic() < deadline and pty_mgr.is_alive(session_id):
+        if await asyncio.to_thread(_terminal_handoff.runs_already, command):
+            # A tab left over from an interrupted move, and the conversation was
+            # continued by hand meanwhile: it is not opened a second time.
+            _terminal_handoff.forget_arrival(folder, session_id)
+            logger.info("Pulled-in terminal %s: its conversation already runs elsewhere", session_id[:8])
+            return
+        where = str(current.get("cwd") or "")
+        if await asyncio.to_thread(_terminal_handoff.may_run_already, command, where, current.get("at")):
+            # A Codex opened since may show this conversation (`codex resume` and a pick): the
+            # tab does not open it a second time by itself, it says how to.
+            _terminal_handoff.forget_arrival(folder, session_id)
+            line = await asyncio.to_thread(_terminal_handoff.in_folder, command, where, pty_mgr.get_pid(session_id))
+            await broadcast({"type": "terminal_move_notice", "session_id": session_id, "reason": "maybe_open",
+                             "command": line or command})
+            logger.info("Pulled-in terminal %s: a Codex opened since may show its conversation", session_id[:8])
+            return
+        # Type once the shell has drawn its prompt, stays quiet and is in control of the terminal.
+        seen, since, deadline, ready = None, time.monotonic(), time.monotonic() + prompt_wait, False
+        while time.monotonic() < deadline and pty_mgr.is_alive(session_id) and pty_mgr.input_count(session_id) == typed:
             text = capture_proc.get_buffer(session_id, 5)
             if text != seen:
                 seen, since = text, time.monotonic()
-            elif text.strip() and time.monotonic() - since >= 0.4:
+            elif (text.strip() and time.monotonic() - since >= 0.4
+                  and pty_mgr.get_shell_activity(session_id) != "working"):
+                ready = True
                 break
             await asyncio.sleep(0.1)
-        if pty_mgr.is_alive(session_id) and pty_mgr.write(session_id, (command + "\r").encode("utf-8")):
+        if not pty_mgr.is_alive(session_id):
+            return
+        # The command belongs to the folder the terminal came from; the shell may be
+        # elsewhere (a `cd` in the login files, the folder gone meanwhile).
+        line = await asyncio.to_thread(_terminal_handoff.in_folder, command, where, pty_mgr.get_pid(session_id))
+        if pty_mgr.input_count(session_id) != typed or pty_mgr.get_shell_activity(session_id) == "working":
+            # The terminal is in use already: the command would land in whatever runs there.
+            _terminal_handoff.forget_arrival(folder, session_id)
+            await broadcast({"type": "terminal_move_notice", "session_id": session_id, "reason": "in_use",
+                             "command": line or command})
+            logger.info("Pulled-in terminal %s was in use; its agent was not continued", session_id[:8])
+            return
+        if line is None or not ready:
+            # No prompt to type at in time, or a folder IVE cannot type: the command is shown instead.
+            _terminal_handoff.forget_arrival(folder, session_id)
+            await broadcast({"type": "terminal_move_notice", "session_id": session_id, "reason": "by_hand",
+                             "command": line or command})
+            logger.warning("Pulled-in terminal %s: its agent was not continued (%s)", session_id[:8],
+                           "no prompt in time" if line else "its folder cannot be typed")
+            return
+        if pty_mgr.write(session_id, (line + "\r").encode("utf-8")):
             _terminal_handoff.forget_arrival(folder, session_id)
             logger.info("Pulled-in terminal %s continues its agent", session_id[:8])
     except Exception as exc:
@@ -8862,6 +8908,8 @@ import terminal_handoff as _handoff
 # One move at a time: two clicks (or two windows) never end or open the same
 # terminal twice.
 _handoff_lock = asyncio.Lock()
+_arriving: set[str] = set()       # sessions whose terminal outside is ending right now
+_leaving: set[str] = set()        # sessions that wait for Terminal to confirm
 
 
 def _handoff_dir():
@@ -8870,16 +8918,19 @@ def _handoff_dir():
 
 
 async def _ive_codex_conversations() -> set[str]:
-    """The Codex conversations IVE's own open sessions hold: a Codex window
-    outside IVE in the same folder is never matched to one of them."""
+    """The Codex conversations that sessions running in IVE right now hold: a
+    Codex window in the same folder is not matched to one of them. A session
+    that is stopped, archived or popped out holds nothing: its conversation
+    may well be the one a window outside continues."""
     db = await get_db()
     try:
         rows = await (await db.execute(
-            "SELECT native_session_id FROM sessions WHERE cli_type = 'codex' "
-            "AND native_session_id IS NOT NULL AND COALESCE(archived, 0) = 0")).fetchall()
+            "SELECT id, native_session_id FROM sessions WHERE cli_type = 'codex' "
+            "AND native_session_id IS NOT NULL AND COALESCE(archived, 0) = 0 "
+            "AND COALESCE(is_external, 0) = 0")).fetchall()
     finally:
         await db.close()
-    return {row["native_session_id"] for row in rows if row["native_session_id"]}
+    return {row["native_session_id"] for row in rows if row["native_session_id"] and pty_mgr.is_alive(row["id"])}
 
 
 class _SessionIdRequest:
@@ -8923,6 +8974,9 @@ async def adopt_outside_terminal(request: web.Request) -> web.Response:
     terminal_id = body.get("id") if isinstance(body, dict) else None
     if not isinstance(terminal_id, str) or not terminal_id:
         return web.json_response({"error": "id required"}, status=400)
+    if _leaving:
+        # A terminal handed out a moment ago is not pulled back before Terminal has confirmed it.
+        return web.json_response({"error": "A terminal is on its way to Terminal. Try again in a moment."}, status=409)
     async with _handoff_lock:
         return await _adopt_outside_terminal(request, terminal_id)
 
@@ -8966,15 +9020,42 @@ async def _adopt_outside_terminal(request: web.Request, terminal_id: str) -> web
         return web.json_response({"error": f"IVE could not open the terminal. It stays in {terminal.app}."}, status=500)
     session = json.loads(response.text)
     folder = _handoff_dir()
-    try:
-        await asyncio.to_thread(_handoff.remember_arrival, folder, session["id"], terminal)
-        # An agent must save and quit before it resumes here.
-        window_ended = await asyncio.to_thread(_handoff.end_outside, terminal)
-    except Exception as exc:
+    _arriving.add(session["id"])          # it is in the sidebar already: not to be deleted meanwhile
+
+    async def called_off(error: str, status: int = 409) -> web.Response:
         _handoff.forget_arrival(folder, session["id"])
-        await delete_session(_SessionIdRequest(request, session["id"]))
-        return web.json_response({"error": f"{exc}. It stays in {terminal.app}."}, status=409)
-    await asyncio.to_thread(_handoff.confirm_arrival, folder, session["id"])
+        _arriving.discard(session["id"])
+        removed = await delete_session(_SessionIdRequest(request, session["id"]))
+        if removed.status >= 300:
+            logger.warning("Empty terminal %s of a move that did not happen stays: %s", session["id"][:8], removed.text)
+        return web.json_response({"error": error}, status=status)
+
+    try:
+        # Making the tab took a moment: what the terminal does is looked at again right
+        # before it ends (a turn may have been started in it meanwhile).
+        terminals = await asyncio.to_thread(_handoff.list_terminals, exclude_under=(os.getpid(),), claimed=claimed)
+        latest = next((t for t in terminals if t.id == terminal_id), None)
+        if not latest:
+            return await called_off("That terminal is no longer open.", 404)
+        if not latest.movable:
+            return await called_off(_handoff.refusal(latest, again="bring it in"))
+        if (latest.kind, latest.command, latest.agent_pid) != (terminal.kind, terminal.command, terminal.agent_pid):
+            return await called_off(f"What runs in that terminal changed. It stays in {terminal.app}. Bring it in again.")
+        terminal = latest
+        window_ended = False
+        try:
+            await asyncio.to_thread(_handoff.remember_arrival, folder, session["id"], terminal)
+            # An agent must save and quit before it resumes here.
+            window_ended = await asyncio.to_thread(_handoff.end_outside, terminal)
+        except Exception as exc:
+            # Whether the agent quit decides: if it did (or that cannot be told), the tab and
+            # where it continues stay, and the tab's shell settles it when it starts.
+            if await asyncio.to_thread(_handoff.agent_gone, terminal) is False or not terminal.agent_pid:
+                return await called_off(f"{exc}. It stays in {terminal.app}.")
+            logger.warning("Pull-in of %s: ending it outside failed halfway (%s); it continues in IVE", terminal.tty, exc)
+        await asyncio.to_thread(_handoff.confirm_arrival, folder, session["id"])
+    finally:
+        _arriving.discard(session["id"])
     if window_ended:
         _handoff.close_terminal_tab(terminal.app, terminal.tty)
     logger.info("Pulled %s terminal %s from %s into IVE session %s",
@@ -8987,11 +9068,27 @@ async def _adopt_outside_terminal(request: web.Request, terminal_id: str) -> web
 async def hand_out_session(request: web.Request) -> web.Response:
     """POST /api/sessions/{id}/hand-out: continue this terminal in Terminal."""
     session_id = request.match_info["id"]
-    async with _handoff_lock:
-        return await _hand_out_session(request, session_id)
+    if session_id in _leaving:
+        return web.json_response({"error": "This terminal is already on its way to Terminal."}, status=409)
+    if session_id in _arriving or session_id in _arrivals_running:
+        # Its shell is about to continue the agent it came with: handed out now, that would be lost.
+        return web.json_response({"error": "This terminal is still on its way into IVE. Try again in a moment."},
+                                 status=409)
+    _leaving.add(session_id)
+    try:
+        async with _handoff_lock:
+            leaving = await _hand_out_session(request, session_id)
+        if isinstance(leaving, web.Response):
+            return leaving
+        # Waiting for Terminal holds up no other move.
+        return await _confirm_hand_out(session_id, leaving)
+    finally:
+        _leaving.discard(session_id)
 
 
-async def _hand_out_session(request: web.Request, session_id: str) -> web.Response:
+async def _hand_out_session(request: web.Request, session_id: str):
+    """Ends what runs in the session and asks Terminal to continue it. Answers
+    with a refusal, or with what _confirm_hand_out needs to finish the move."""
     import shell_session as _shell_session
     from config import DATA_DIR
     config = await get_session_config(session_id)
@@ -9002,8 +9099,10 @@ async def _hand_out_session(request: web.Request, session_id: str) -> web.Respon
         return web.json_response({"error": "This session already runs outside IVE."}, status=409)
     cli = (config.get("cli_type") or "claude").lower()
     cwd = config.get("workspace_path") or os.path.expanduser("~")
-    command, kind = None, "shell"
+    command, kind, choose = None, "shell", False
     ended_here = None           # the command of an agent ended inside this terminal's shell
+    typed = 0                   # what had been typed into it when that agent ended
+    restart = False             # an agent session of IVE that was stopped for the move
     if _shell_session.is_shell_session(config):
         pid = pty_mgr.get_pid(session_id) if pty_mgr.is_alive(session_id) else None
         claimed = await _ive_codex_conversations()
@@ -9013,11 +9112,22 @@ async def _hand_out_session(request: web.Request, session_id: str) -> web.Respon
         if info:
             if not info.movable:
                 return web.json_response({"error": _handoff.refusal(info, again="drag the tab out")}, status=409)
-            cwd, kind, command = info.cwd or cwd, info.kind, info.command
+            cwd, kind, command, choose = info.cwd or cwd, info.kind, info.command, bool(info.choose)
             if info.agent_pid:
                 if not await asyncio.to_thread(_handoff.end_agent, info):
                     return web.json_response({"error": f"{_handoff.AGENTS[kind]} did not quit."}, status=409)
-                ended_here = command
+                ended_here, typed = command, pty_mgr.input_count(session_id)
+        else:
+            # Pulled in but never opened: it leaves with the folder and the agent it came with.
+            waiting = await asyncio.to_thread(_handoff.arrival, _handoff_dir(), session_id)
+            pending = _handoff.arrival_command(waiting) if waiting else None
+            if waiting and isinstance(waiting.get("cwd"), str):
+                cwd = waiting["cwd"]
+            if pending and await asyncio.to_thread(_handoff.runs_already, pending):
+                pending = None      # continued by hand meanwhile: it is not opened a second time, the folder leaves
+            if pending:
+                command, kind = pending, waiting.get("kind") if waiting.get("kind") in _handoff.AGENTS else "shell"
+                choose = _handoff.asks_which_conversation(pending)
     elif cli in _handoff.AGENTS:
         native = config.get("native_session_id")
         if not native or not _handoff.UUID_RE.match(native):
@@ -9042,34 +9152,60 @@ async def _hand_out_session(request: web.Request, session_id: str) -> web.Respon
         assignments = [f"{key}={shlex.quote(str(value))}" for key, value in env.items()
                        if value is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)]
         kind, command = cli, " ".join([*assignments, shlex.join(argv)])
+        restart = pty_mgr.is_alive(session_id)
         await _stop_session_expected(session_id)
     else:
         return web.json_response({"error": "This session cannot open outside IVE."}, status=400)
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
 
-    label = _handoff.AGENTS.get(kind, "The terminal")
-    path = _handoff.command_file(DATA_DIR / "handoff", cwd, command, config.get("name") or "IVE")
+    path, problem = None, None
     try:
+        path = _handoff.command_file(DATA_DIR / "handoff", cwd, command, config.get("name") or "IVE")
         await asyncio.to_thread(_handoff.open_in_terminal, path)
-        problem = None
     except Exception as exc:
-        path.unlink(missing_ok=True)
+        if path is not None:
+            path.unlink(missing_ok=True)
         logger.warning("Opening Terminal for %s failed: %s", session_id[:8], exc)
         problem = "not opened"
-    # Terminal reports back that it runs the file, and an agent must still be
-    # running a moment later: only then does the session leave IVE.
-    problem = problem or await asyncio.to_thread(_handoff.await_start, path, has_command=bool(command))
+    return {"path": path, "problem": problem, "command": command, "kind": kind, "choose": choose,
+            "ended_here": ended_here, "typed": typed, "restart": restart, "cwd": cwd}
+
+
+async def _confirm_hand_out(session_id: str, leaving: dict) -> web.Response:
+    """Terminal reports back that it runs the file, and an agent must still be
+    running a moment later: only then does the session leave IVE. Otherwise it
+    continues here as it was."""
+    kind, command, ended_here = leaving["kind"], leaving["command"], leaving["ended_here"]
+    label = _handoff.AGENTS.get(kind, "The terminal")
+    problem = leaving["problem"] or await asyncio.to_thread(
+        _handoff.await_start, leaving["path"], has_command=bool(command))
     if problem:
-        if ended_here and pty_mgr.is_alive(session_id):
-            # Its agent was ended for the move: it continues where it was.
-            pty_mgr.write(session_id, (ended_here + "\r").encode("utf-8"))
         why = {"not opened": "Terminal could not be opened", "not started": "Terminal did not open it",
-               "folder": "Terminal could not open its folder"}.get(problem) or f"{label} stopped right away in Terminal"
+               "folder": "Terminal could not open its folder",
+               "closed": "The Terminal window was closed again"}.get(problem) or f"{label} stopped right away in Terminal"
         logger.warning("Hand-out of %s did not arrive in Terminal: %s", session_id[:8], problem)
-        return web.json_response({"error": f"{why}. It stays in IVE."}, status=502)
+        note, by_hand = "", None
+        if ended_here and pty_mgr.is_alive(session_id):
+            # Its agent was ended for the move: it continues where it was, unless
+            # the terminal was used meanwhile (the command would land in that).
+            line = await asyncio.to_thread(_handoff.in_folder, ended_here, str(leaving.get("cwd") or ""),
+                                           pty_mgr.get_pid(session_id))
+            if not (line and _handoff.typable(ended_here) and pty_mgr.input_count(session_id) == leaving["typed"]
+                    and pty_mgr.get_shell_activity(session_id) != "working"
+                    and pty_mgr.write(session_id, (line + "\r").encode("utf-8"))):
+                by_hand = line or ended_here
+                note = f" To continue the conversation, run: {by_hand}"
+        elif leaving["restart"]:
+            # IVE stopped this session for the move: it starts again, with its conversation.
+            outcome = await _autostart_session_pty(session_id)
+            if isinstance(outcome, dict) and not outcome.get("ok", True):
+                note = " Start the session again to continue."
+        return web.json_response({"error": f"{why}. It stays in IVE.{note}", **({"command": by_hand} if by_hand else {})},
+                                 status=502)
     if pty_mgr.is_alive(session_id):
         await _stop_session_expected(session_id)
+    _handoff.forget_arrival(_handoff_dir(), session_id)
     db = await get_db()
     try:
         await db.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
@@ -9078,7 +9214,8 @@ async def _hand_out_session(request: web.Request, session_id: str) -> web.Respon
         await db.close()
     await broadcast({"type": "session_archived", "session_id": session_id, "archived": 1})
     logger.info("Handed %s session %s out to Terminal", kind, session_id[:8])
-    return web.json_response({"ok": True, "app": "Terminal", "kind": kind})
+    return web.json_response({"ok": True, "app": "Terminal", "kind": kind, "label": label,
+                              "choose": bool(leaving["choose"])})
 
 
 # ─── REST: Quick start ───────────────────────────────────────────────────
@@ -9566,6 +9703,10 @@ def _commander_provision_suppression_key(workspace_id: str) -> str:
 
 async def delete_session(request: web.Request) -> web.Response:
     session_id = request.match_info["id"]
+    if session_id in _arriving:
+        # Its terminal outside is ending right now and continues here: deleting
+        # it in that moment would leave the conversation nowhere.
+        return web.json_response({"error": "This terminal is on its way into IVE. Try again in a moment."}, status=409)
     # MCP-S4: a worker MCP caller cannot kill sibling sessions. Allow only
     # commander or self-deletion.
     caller = await _resolve_caller(request)
@@ -9601,6 +9742,7 @@ async def delete_session(request: web.Request) -> web.Response:
         await db.commit()
     finally:
         await db.close()
+    _handoff.forget_arrival(_handoff_dir(), session_id)
 
     await bus.emit(CommanderEvent.SESSION_DELETED, {
         "session_id": session_id,

@@ -2007,6 +2007,8 @@ html[data-theme="dark"] .ive-provider-logo .ive-provider-logo-dark { display: bl
 .ive-project-pin:hover,.ive-project-pin:focus-visible,.ive-project-pin.is-pinned { opacity:1; color:var(--x-accent-ink); background:var(--x-hover); }
 .x-session-card .x-session-status { position:static; width:auto; height:auto; margin:2px 0 0; clip:auto; overflow:hidden; display:flex; gap:6px; white-space:nowrap; font-size:10px; color:var(--x-muted); font-weight:400; }
 .x-session-card .x-session-status-detail { display:none; }
+.x-session-card .x-session-status > span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.x-session-card[aria-busy="true"] .x-session-status { color:var(--x-accent-ink); }
 .ive-session-age { color:var(--x-faint); margin-left:auto; }
 .ive-new-session-summary { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; padding:12px 24px 0; font-size:12px; color:var(--x-muted); }
 .ive-new-session-summary button { color:var(--x-accent-ink); }

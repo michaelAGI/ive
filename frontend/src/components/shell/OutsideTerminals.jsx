@@ -75,6 +75,8 @@ export default function OutsideTerminals({ targetAt, onTarget }) {
             : <ul>
               {terminals.map((terminal) => {
                 const name = terminal.kind === 'shell' ? t('moves.shell') : terminal.label
+                const pick = terminal.movable && terminal.choose
+                const detail = `${terminal.app} · ${!terminal.movable ? terminal.reason : pick ? t('moves.pick') : homePath(terminal.cwd)}`
                 return (
                   <li key={terminal.id} data-outside-terminal={terminal.id}
                     className={`${terminal.movable ? 'is-movable' : 'is-stuck'}${ghost?.id === terminal.id ? ' is-dragging' : ''}`}
@@ -110,7 +112,7 @@ export default function OutsideTerminals({ targetAt, onTarget }) {
                     </span>
                     <span className="ive-outside-text">
                       <strong>{name} · {terminal.folder}</strong>
-                      <span>{terminal.app} · {!terminal.movable ? terminal.reason : terminal.choose ? t('moves.pick') : homePath(terminal.cwd)}</span>
+                      <span className={pick ? 'ive-outside-note' : undefined} title={detail}>{detail}</span>
                     </span>
                     {terminal.movable && (
                       <button type="button" className="ive-outside-bring" disabled={!!moving}

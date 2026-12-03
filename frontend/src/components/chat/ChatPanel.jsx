@@ -28,6 +28,9 @@ import { addRecentAnnotations, loadRecentAnnotations, saveRecentAnnotations } fr
 import { createUsageOnceFilter } from '../../lib/usageOnce'
 import { getChatActivity } from '../../lib/chatActivity'
 import SessionPromptActions from '../session/SessionPromptActions'
+import LeavingNotice from '../shell/LeavingNotice'
+import { useLeaving } from '../../lib/terminalMoves'
+import { t as translate } from '../../lib/i18n'
 import SessionHeaderActions from './SessionHeaderActions'
 import { shortcutChoice } from '../../lib/promptMenu'
 import { QUESTION_OPEN_HINT, SENDING_HINT } from '../../lib/promptAnswer'
@@ -3042,7 +3045,9 @@ export default function ChatPanel({ sessionId, onToggleTerminal, onOpenTerminal 
   useEffect(() => {
     if (['error', 'exited', 'stopped'].includes(sessionStatus)) useStore.getState().clearReplyWait(sessionId)
   }, [sessionStatus, sessionId])
-  const showSessionRecovery = !!deliveryIssue || (!chatActivity && ['error', 'auth', 'offline'].includes(sessionDisplayMeta.tone))
+  // On its way to Terminal: the agent is ended here on purpose, so no restart is offered.
+  const leavingForTerminal = useLeaving(sessionId)
+  const showSessionRecovery = !leavingForTerminal && (!!deliveryIssue || (!chatActivity && ['error', 'auth', 'offline'].includes(sessionDisplayMeta.tone)))
   const canSendWhileBusy = cliType === 'antigravity'
   const wsConnected = useStore((store) => store.connected)
   const sessionStateSynced = useStore((store) => store.sessionStateSynced)
@@ -3069,6 +3074,8 @@ export default function ChatPanel({ sessionId, onToggleTerminal, onOpenTerminal 
       ? 'Reconnecting to IVE… you can send again in a moment.'
     : sessionStatus !== 'exited' && willQueue && (isAgentBusy || isMessagePending)
       ? `${agentLabel} is working. Write your next message, Enter queues it.`
+    : sessionStatus === 'exited' && leavingForTerminal
+    ? translate('moves.onItsWay')
     : sessionStatus === 'exited'
     ? 'Session is offline. Restart it to send a message.'
     : isMessagePending
@@ -5049,6 +5056,7 @@ export default function ChatPanel({ sessionId, onToggleTerminal, onOpenTerminal 
 
           <SessionPromptActions ref={promptActionsRef} sessionId={sessionId} active={sessionDisplayMeta.tone === 'waiting'} disabled={composerUnavailable || !!session?.read_only} variant={inFlowComposer ? 'tile' : 'card'} hint={promptHint} keyboard={!inFlowComposer} />
 
+          {leavingForTerminal && <LeavingNotice sessionId={sessionId} />}
           {showSessionRecovery && (
             <div role="alert" data-chat-delivery-issue className="rounded-lg border border-x-line-strong bg-x-surface px-3 py-2 text-xs text-x-ink">
               <p className="flex items-center gap-1.5 font-semibold"><AlertCircle size={14} />{deliveryIssue ? 'Message not sent' : 'Session needs attention'}</p>
