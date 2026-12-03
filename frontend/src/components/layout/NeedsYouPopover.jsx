@@ -97,7 +97,7 @@ function useSessionsInFront(ids) {
   return state.key === key ? state.inFront : null
 }
 
-// Below the toasts (same corner) and left of an open side chat.
+// Below the toasts (same corner), below the Dev tab strip and left of an open side chat.
 function useRegionOffset(active, sideChatOpen) {
   const notificationCount = useStore((s) => s.notifications.length)
   const [style, setStyle] = useState(undefined)
@@ -106,18 +106,26 @@ function useRegionOffset(active, sideChatOpen) {
     const update = () => {
       const toasts = document.querySelector('.ive-notification-region')
       const toastHeight = toasts ? toasts.getBoundingClientRect().height : 0
+      // The Dev tab strip pushes the session down by its height. The stack moves down with
+      // it; left in place, the first card covers the open terminal's Restore and Hide buttons.
+      const strip = document.querySelector('[data-terminal-tabs]')
+      const stripHeight = strip && isShown(strip) ? strip.getBoundingClientRect().height : 0
       const chat = sideChatOpen ? document.getElementById('ive-sidechat') : null
       const chatLeft = chat && isShown(chat) ? chat.getBoundingClientRect().left : 0
       const right = chatLeft > 0 && window.innerWidth > 600 ? window.innerWidth - chatLeft + 12 : 0
       const base = window.innerWidth <= 600 ? 64 : 72
+      const underToasts = toastHeight ? Math.min(base + toastHeight + 10, window.innerHeight * 0.4) : 0
+      const top = stripHeight ? Math.max(base + stripHeight, underToasts) : underToasts
       setStyle({
-        ...(toastHeight ? { top: Math.min(base + toastHeight + 10, window.innerHeight * 0.4) } : {}),
+        ...(top ? { top } : {}),
+        ...(stripHeight ? { maxHeight: `calc(100dvh - ${96 + stripHeight}px)` } : {}),
         ...(right ? { right, maxWidth: `min(360px, calc(100vw - ${right + 12}px))` } : {}),
       })
     }
     update()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
-    for (const el of [document.querySelector('.ive-notification-region'), document.getElementById('ive-sidechat')]) if (el) observer?.observe(el)
+    // The main area changes height when the tab strip comes or goes (Chat/Dev switch, narrow window).
+    for (const el of [document.querySelector('.ive-notification-region'), document.getElementById('ive-sidechat'), document.querySelector('.ive-main-body')]) if (el) observer?.observe(el)
     window.addEventListener('resize', update)
     return () => { observer?.disconnect(); window.removeEventListener('resize', update) }
   }, [active, sideChatOpen, notificationCount])
