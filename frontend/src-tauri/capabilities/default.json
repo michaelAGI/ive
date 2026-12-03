@@ -16,6 +16,7 @@
     "allow-set-badge-count",
     "allow-focus-main-window",
     "allow-window-is-focused",
+    "allow-remember-startup-colors",
     "allow-desktop-update-status",
     "allow-desktop-update-check",
     "allow-desktop-update-automatic",

@@ -1,5 +1,6 @@
 import { useTerminalPreference, profileColors, selectTerminalProfile } from './terminalProfiles.js'
 import { schemeForBackground, terminalChrome } from './terminalChrome.js'
+import { rememberStartupColors } from './startupColors.js'
 
 /**
  * Theme runtime — dark/light switching for the IVE design system.
@@ -87,6 +88,7 @@ function applyTheme(theme = getTheme()) {
   try {
     window.dispatchEvent(new CustomEvent('ive-theme-change', { detail: { theme } }))
   } catch { /* CustomEvent should always exist; belt-and-braces */ }
+  rememberStartupColors(root)
 }
 
 /**

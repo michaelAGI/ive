@@ -87,6 +87,46 @@ fn window_is_focused(window: tauri::WebviewWindow) -> Result<bool, String> {
     window.is_focused().map_err(|e| e.to_string())
 }
 
+/// The last terminal profile's colors, so the startup screen (and the window
+/// behind it) opens in them instead of a fixed dark blue.
+struct StartupColors(PathBuf);
+const STARTUP_KEYS: [&str; 5] = ["bg", "ink", "muted", "faint", "accent"];
+
+fn hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
+}
+
+/// Only plain #rrggbb colors and a known scheme pass; anything else keeps the default screen.
+fn startup_palette(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let mut palette = serde_json::Map::new();
+    for key in STARTUP_KEYS {
+        let color = value.get(key)?.as_str()?.to_ascii_lowercase();
+        hex_rgb(&color)?;
+        palette.insert(key.into(), color.into());
+    }
+    let scheme = value.get("scheme")?.as_str()?;
+    if !matches!(scheme, "dark" | "light") { return None; }
+    palette.insert("scheme".into(), scheme.into());
+    Some(palette.into())
+}
+
+fn saved_startup_colors(path: &Path) -> Option<serde_json::Value> {
+    let bytes = fs::read(path).ok().filter(|b| b.len() <= 4096)?;
+    startup_palette(&serde_json::from_slice(&bytes).ok()?)
+}
+
+#[tauri::command]
+fn remember_startup_colors(state: tauri::State<StartupColors>, colors: serde_json::Value) -> Result<(), String> {
+    let palette = startup_palette(&colors).ok_or("Unsupported startup colors")?;
+    if saved_startup_colors(&state.0).as_ref() == Some(&palette) { return Ok(()); }
+    let temp = state.0.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_vec(&palette).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::rename(&temp, &state.0).map_err(|e| e.to_string())
+}
+
 fn finder_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut entries = Vec::<PathBuf>::new();
@@ -193,7 +233,7 @@ fn main() {
     let app = tauri::Builder::default().manage(Backend::default()).manage(updates::Updates::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![needs_you_notify, set_badge_count, focus_main_window, window_is_focused,
+        .invoke_handler(tauri::generate_handler![needs_you_notify, set_badge_count, focus_main_window, window_is_focused, remember_startup_colors,
             updates::desktop_update_status, updates::desktop_update_check, updates::desktop_update_automatic,
             updates::desktop_update_download, updates::desktop_update_install, updates::desktop_update_restart])
         .setup(move |app| {
@@ -202,6 +242,9 @@ fn main() {
                 .filter(|p| p.is_absolute()).unwrap_or(app.path().app_data_dir()?);
             fs::create_dir_all(&data_dir)?;
             let window_receipt = data_dir.join("desktop-window.json");
+            let startup_colors = data_dir.join("desktop-startup-colors.json");
+            let saved_colors = saved_startup_colors(&startup_colors);
+            app.manage(StartupColors(startup_colors));
             let origin = format!("http://127.0.0.1:{port}");
             updates::configure(app.handle(), &data_dir, origin.clone())?;
             // The eyelid in the menu bar: created here on the main thread, it shows
@@ -209,9 +252,11 @@ fn main() {
             if let Err(error) = tray::install(app.handle(), port, data_dir.clone()) { eprintln!("menu bar item unavailable: {error}"); }
             let own_origin = origin.clone();
             let current_failure = failure.clone();
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("desktop-startup.html".into()))
+            let window_background = saved_colors.as_ref().and_then(|c| hex_rgb(c["bg"].as_str()?));
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("desktop-startup.html".into()))
                 .title("IVE").inner_size(1400.0, 900.0).min_inner_size(900.0, 600.0)
-                .initialization_script(format!("window.__IVE_BACKEND__={};", serde_json::to_string(&origin).unwrap()))
+                .initialization_script(format!("window.__IVE_BACKEND__={};window.__IVE_STARTUP_COLORS__={};",
+                    serde_json::to_string(&origin).unwrap(), saved_colors.unwrap_or(serde_json::Value::Null)))
                 .on_navigation(move |url| {
                     if url.scheme() == "tauri" || (url.origin().ascii_serialization() == own_origin) { return true; }
                     external_url(url); false
@@ -227,7 +272,9 @@ fn main() {
                     if let Some((title, detail)) = current_failure.lock().unwrap().as_ref() {
                         let _ = window.eval(&format!("window.iveDesktopStatus?.({}, {})", serde_json::to_string(title).unwrap(), serde_json::to_string(detail).unwrap()));
                     }
-                }).build()?;
+                });
+            if let Some((r, g, b)) = window_background { builder = builder.background_color(tauri::window::Color(r, g, b, 255)); }
+            let window = builder.build()?;
             let handle = app.handle().clone();
             // A click on a notification brings the window back; the page then
             // focuses the oldest open question itself.
@@ -296,4 +343,41 @@ fn main() {
             if let Some(window) = handle.get_webview_window("main") { let _ = bring_to_front(&window); }
         }
     });
+}
+
+#[cfg(test)]
+mod startup_color_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_plain_colors_and_a_known_scheme() {
+        let input = serde_json::json!({"bg": "#212734", "ink": "#E6E6E6", "muted": "#9aa3b5", "faint": "#6c7489", "accent": "#89b4fa", "scheme": "dark", "extra": "ignored"});
+        let palette = startup_palette(&input).unwrap();
+        assert_eq!(palette["ink"], "#e6e6e6");
+        assert!(palette.get("extra").is_none());
+        assert_eq!(hex_rgb("#212734"), Some((0x21, 0x27, 0x34)));
+    }
+
+    #[test]
+    fn rejects_anything_that_could_escape_the_page() {
+        for bad in ["red", "#fff", "#12345g", "#123456;}body{display:none", "rgb(1,2,3)"] {
+            let input = serde_json::json!({"bg": bad, "ink": "#ffffff", "muted": "#ffffff", "faint": "#ffffff", "accent": "#ffffff", "scheme": "dark"});
+            assert!(startup_palette(&input).is_none(), "{bad}");
+        }
+        let input = serde_json::json!({"bg": "#000000", "ink": "#ffffff", "muted": "#ffffff", "faint": "#ffffff", "accent": "#ffffff", "scheme": "auto"});
+        assert!(startup_palette(&input).is_none());
+    }
+
+    #[test]
+    fn a_saved_palette_round_trips_and_a_broken_file_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("ive-startup-colors-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("desktop-startup-colors.json");
+        fs::write(&path, b"{not json").unwrap();
+        assert!(saved_startup_colors(&path).is_none());
+        let palette = serde_json::json!({"bg": "#dfdbc3", "ink": "#4d2f2d", "muted": "#6b5a4e", "faint": "#857565", "accent": "#30547b", "scheme": "light"});
+        fs::write(&path, serde_json::to_vec(&palette).unwrap()).unwrap();
+        assert_eq!(saved_startup_colors(&path), Some(palette));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

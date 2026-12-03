@@ -1038,7 +1038,8 @@ export default function Sidebar({ filter = '' }) {
                                 ? 'bg-x-tint text-x-ink border-l-2 font-medium'
                                 : 'text-x-faint hover:bg-x-hover border-l-2 border-l-transparent'
                             }`}
-                            style={activeSessionId === session.id ? { borderLeftColor: getWorkspaceColor(ws) } : undefined}
+                            // The selection edge uses the profile accent unless the project has its own color.
+                            style={activeSessionId === session.id ? { borderLeftColor: ws?.color || 'var(--x-accent)' } : undefined}
                           >
                             <div className="shrink-0 w-3.5 h-3.5 flex items-center justify-center opacity-50">
                               <MessageSquare size={11} />
