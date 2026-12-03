@@ -8771,7 +8771,9 @@ async def _start_shell_pty(session_id: str, config: dict, cols: int = 120, rows:
     terminal's own identity. Every (re)start is a new shell.
     """
     import shell_session as _shell_session  # plain terminals (cli_type "shell")
-    cwd = config.get("workspace_path") or os.path.expanduser("~")
+    import terminal_handoff as _terminal_handoff  # a pulled-in terminal starts in its own folder
+    cwd = (_terminal_handoff.take_start_dir(session_id) or config.get("workspace_path")
+           or os.path.expanduser("~"))
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
     cmd = _shell_session.shell_command()
@@ -8798,6 +8800,141 @@ async def _start_shell_pty(session_id: str, config: dict, cols: int = 120, rows:
     except Exception as exc:
         logger.warning("Terminal start failed for %s: %s", session_id, exc)
         return {"ok": False, "reason": f"pty_start_failed:{exc}"}
+
+
+# ─── REST: Terminals in and out ──────────────────────────────────────────
+# Terminal windows outside IVE can be pulled in, and IVE terminals handed out
+# to the Mac's Terminal. See terminal_handoff.py for what can move and how.
+
+import terminal_handoff as _handoff
+
+
+async def list_outside_terminals(request: web.Request) -> web.Response:
+    """GET /api/terminals/outside: terminal windows outside IVE."""
+    try:
+        terminals = await asyncio.to_thread(_handoff.list_terminals, exclude_under=(os.getpid(),))
+    except Exception as exc:
+        logger.warning("Listing terminals outside IVE failed: %s", exc)
+        terminals = []
+    return web.json_response({"terminals": [t.public() for t in terminals]})
+
+
+async def adopt_outside_terminal(request: web.Request) -> web.Response:
+    """POST /api/terminals/outside/adopt {id}: end it there, continue it here."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    terminal_id = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(terminal_id, str) or not terminal_id:
+        return web.json_response({"error": "id required"}, status=400)
+    terminals = await asyncio.to_thread(_handoff.list_terminals, exclude_under=(os.getpid(),))
+    terminal = next((t for t in terminals if t.id == terminal_id), None)
+    if not terminal:
+        return web.json_response({"error": "That terminal is no longer open."}, status=404)
+    if not terminal.movable:
+        return web.json_response({"error": _handoff.refusal(terminal, again="bring it in")}, status=409)
+
+    workspace_id = None
+    real = os.path.realpath(terminal.cwd)
+    db = await get_db()
+    try:
+        rows = await (await db.execute("SELECT id, path FROM workspaces")).fetchall()
+    finally:
+        await db.close()
+    best = ""
+    for row in rows:
+        path = os.path.realpath(row["path"] or "") if row["path"] else ""
+        if (path and len(path) > len(best) and (real == path or real.startswith(path.rstrip(os.sep) + os.sep))
+                and _workspace_visible_to_auth(row["id"], get_auth(request))):
+            best, workspace_id = path, row["id"]
+
+    # End it outside first: an agent must save and quit before it resumes here.
+    try:
+        await asyncio.to_thread(_handoff.end_outside, terminal)
+    except Exception as exc:
+        return web.json_response({"error": f"{exc}. It stays in {terminal.app}."}, status=409)
+    _handoff.close_terminal_tab(terminal.app, terminal.tty)
+
+    # The same requests the New Terminal button makes: in the project that
+    # holds the folder, else in the quick start folder.
+    import shell_session as _shell_session
+    name = os.path.basename(terminal.cwd.rstrip(os.sep)) or "Terminal"
+    session_body = {"cli_type": _shell_session.SHELL_CLI_TYPE, "name": name}
+    if workspace_id:
+        response = await create_session(_QuickJsonRequest(request, {**session_body, "workspace_id": workspace_id}))
+    else:
+        response = await create_quick_session(_QuickJsonRequest(request, session_body))
+    if response.status >= 300:
+        logger.warning("Pulled-in terminal could not be created: %s", response.text)
+        return web.json_response({"error": "IVE could not open the terminal.", "command": terminal.command,
+                                  "cwd": terminal.cwd}, status=500)
+    session = json.loads(response.text)
+    _handoff.remember_start_dir(session["id"], terminal.cwd)
+    logger.info("Pulled %s terminal %s from %s into IVE session %s",
+                terminal.kind, terminal.tty, terminal.app, session["id"][:8])
+    return web.json_response({"session": session, "command": terminal.command,
+                              "kind": terminal.kind, "app": terminal.app}, status=201)
+
+
+async def hand_out_session(request: web.Request) -> web.Response:
+    """POST /api/sessions/{id}/hand-out: continue this terminal in Terminal."""
+    import shell_session as _shell_session
+    from config import DATA_DIR
+    session_id = request.match_info["id"]
+    config = await get_session_config(session_id)
+    if not config or not _session_visible_to_request(config, request):
+        return web.json_response({"error": "session not found"}, status=404)
+    cli = (config.get("cli_type") or "claude").lower()
+    cwd = config.get("workspace_path") or os.path.expanduser("~")
+    command, kind = None, "shell"
+    if _shell_session.is_shell_session(config):
+        pid = pty_mgr.get_pid(session_id)
+        info = await asyncio.to_thread(_handoff.inspect_pid, pid) if pid else None
+        if info:
+            if not info.movable:
+                return web.json_response({"error": _handoff.refusal(info, again="drag the tab out")}, status=409)
+            cwd, kind, command = info.cwd or cwd, info.kind, info.command
+            if info.agent_pid and not await asyncio.to_thread(_handoff.end_process, info.agent_pid):
+                return web.json_response({"error": f"{_handoff.AGENTS[kind]} did not quit."}, status=409)
+    elif cli in _handoff.AGENTS:
+        native = config.get("native_session_id")
+        if not native or not _handoff.UUID_RE.match(native):
+            return web.json_response({"error": "This session has no conversation to continue yet."}, status=409)
+        from hooks import get_session_logical_status
+        if pty_mgr.is_alive(session_id) and get_session_logical_status(session_id, True, "idle") == "running":
+            # Stopping it now would cut the turn off halfway.
+            return web.json_response({"error": f"{_handoff.AGENTS[cli]} is still working. "
+                                               "Drag the tab out again when it is done."}, status=409)
+        cwd = config.get("_resume_worktree_path") or cwd
+        kind, command = cli, _handoff.resume_command(cli, native)
+        home = _session_cli_home(cli, config.get("account_id"))
+        if home:
+            command = f"HOME={shlex.quote(str(home))} {command}"
+        await pty_mgr.stop_session(session_id)
+    else:
+        return web.json_response({"error": "This session cannot open outside IVE."}, status=400)
+    if not os.path.isdir(cwd):
+        cwd = os.path.expanduser("~")
+
+    path = _handoff.command_file(DATA_DIR / "handoff", cwd, command, config.get("name") or "IVE")
+    try:
+        await asyncio.to_thread(_handoff.open_in_terminal, path)
+    except Exception as exc:
+        path.unlink(missing_ok=True)
+        logger.warning("Opening Terminal for %s failed: %s", session_id[:8], exc)
+        return web.json_response({"error": "Terminal could not be opened.", "command": command}, status=502)
+    if pty_mgr.is_alive(session_id):
+        await pty_mgr.stop_session(session_id)
+    db = await get_db()
+    try:
+        await db.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
+        await db.commit()
+    finally:
+        await db.close()
+    await broadcast({"type": "session_archived", "session_id": session_id, "archived": 1})
+    logger.info("Handed %s session %s out to Terminal", kind, session_id[:8])
+    return web.json_response({"ok": True, "app": "Terminal", "kind": kind})
 
 
 # ─── REST: Quick start ───────────────────────────────────────────────────
@@ -34177,6 +34314,9 @@ def create_app() -> web.Application:
     app.router.add_get("/api/quick-start", _owner(get_quick_start))
     app.router.add_put("/api/quick-start", _owner(put_quick_start))
     app.router.add_post("/api/sessions/quick", _owner(create_quick_session))
+    app.router.add_get("/api/terminals/outside", _owner(list_outside_terminals))
+    app.router.add_post("/api/terminals/outside/adopt", _owner(adopt_outside_terminal))
+    app.router.add_post("/api/sessions/{id}/hand-out", _owner(hand_out_session))
     app.router.add_post("/api/quick-start/workspace", _owner(ensure_quick_workspace))
     app.router.add_post("/api/sessions/{id}/attach", _owner(attach_session_to_workspace))
     app.router.add_get("/api/sessions/{id}/project-hint", get_session_project_hint)

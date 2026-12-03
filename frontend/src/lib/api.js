@@ -137,6 +137,13 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(opts)
   }),
+  // Terminals in and out: windows outside IVE, and handing an IVE terminal to Terminal.
+  listOutsideTerminals: () => request('/terminals/outside'),
+  adoptOutsideTerminal: id => request('/terminals/outside/adopt', {
+    method: 'POST',
+    body: JSON.stringify({ id })
+  }),
+  handOutSession: id => request(`/sessions/${encodeURIComponent(id)}/hand-out`, { method: 'POST' }),
   attachSession: (id, target = {}) => request(`/sessions/${encodeURIComponent(id)}/attach`, {
     method: 'POST',
     body: JSON.stringify(target)

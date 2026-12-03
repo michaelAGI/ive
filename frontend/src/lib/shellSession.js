@@ -28,7 +28,7 @@ export async function typeIntoShellWhenReady(sessionId, line, { quietMs = 400, m
   return true
 }
 
-function openShell(session) {
+export function openShell(session) {
   useExperienceMode.getState().setMode('dev')
   const store = useStore.getState()
   store.addSession(session)

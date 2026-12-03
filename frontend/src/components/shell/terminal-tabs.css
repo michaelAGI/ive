@@ -14,3 +14,31 @@
 .ive-terminal-tab > [role="tab"]:focus-visible { outline: 1px solid var(--x-focus); outline-offset: -3px; }
 .ive-terminal-tab:hover { color: var(--x-ink); background: var(--x-hover); }
 .ive-terminal-tabs > button { margin-left: 5px; flex-shrink: 0; }
+.ive-terminal-tab.is-dragging.is-leaving { opacity: 1; background: color-mix(in srgb, var(--x-accent) 12%, transparent); color: var(--x-accent-ink); }
+.ive-tab-leaving { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 8px; font: 500 12px/1.4 var(--font-sans); color: var(--x-accent-ink); white-space: nowrap; }
+
+/* Terminals outside IVE: a list under the tab bar's button, rows drag into the bar. */
+.ive-outside { position: relative; flex-shrink: 0; margin-left: 5px; }
+.ive-outside-button { position: relative; }
+.ive-outside-panel { font-family: var(--font-sans); position: absolute; z-index: 60; top: calc(100% + 6px); right: 0; width: min(400px, calc(100vw - 24px)); padding: 6px; border: 1px solid var(--x-line); border-radius: 14px; background: var(--x-surface); color: var(--x-ink); box-shadow: 0 12px 30px -12px #09122266, 0 3px 8px #09122224; }
+.ive-outside-panel h2 { padding: 6px 8px 8px; font: 600 13px/1.4 var(--font-sans); }
+.ive-outside-panel ul { display: flex; flex-direction: column; gap: 2px; max-height: min(360px, 60vh); overflow-y: auto; scrollbar-width: thin; }
+.ive-outside-panel li { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 9px; touch-action: none; user-select: none; }
+.ive-outside-panel li.is-movable { cursor: grab; }
+.ive-outside-panel li.is-movable:hover { background: var(--x-hover); }
+.ive-outside-panel li.is-dragging { opacity: .5; }
+.ive-outside-panel li.is-stuck { color: var(--x-muted); }
+.ive-outside-icon { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 7px; background: var(--x-surface-2); color: var(--x-muted); }
+.ive-outside-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.ive-outside-text strong, .ive-outside-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ive-outside-text strong { font-size: 13px; font-weight: 550; }
+.ive-outside-text span { font-size: 11px; color: var(--x-muted); }
+.ive-outside-panel button.ive-outside-bring { flex-shrink: 0; min-width: 74px; padding: 4px 10px; border: 1px solid var(--x-line); border-radius: 7px; font-size: 12px; color: var(--x-ink); }
+.ive-outside-panel button.ive-outside-bring:hover { background: var(--x-hover); }
+.ive-outside-panel button.ive-outside-bring:focus-visible { outline: 1px solid var(--x-focus); outline-offset: 1px; }
+.ive-outside-empty { padding: 10px 8px; font-size: 13px; color: var(--x-muted); }
+.ive-outside-hint { margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--x-line); font-size: 11px; line-height: 1.45; color: var(--x-muted); }
+.ive-outside-ghost { font-family: var(--font-sans); position: fixed; z-index: 80; display: flex; flex-direction: column; max-width: 260px; padding: 6px 10px; border: 1px solid var(--x-line); border-radius: 8px; background: var(--x-surface); color: var(--x-ink); font-size: 12px; box-shadow: 0 8px 20px -10px #09122266; pointer-events: none; }
+.ive-outside-ghost span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ive-outside-ghost.is-armed { border-color: var(--x-accent); }
+.ive-outside-ghost small { font-size: 11px; color: var(--x-accent-ink); }

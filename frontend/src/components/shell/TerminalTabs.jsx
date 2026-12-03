@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { SquareTerminal, MessageSquare } from 'lucide-react'
+import { SquareTerminal, MessageSquare, SquareArrowOutUpRight } from 'lucide-react'
 import useStore from '../../state/store'
 import { isShellSession } from '../../lib/sessionStatus'
 import { formatKeyCombo, getTabSwitchCombo } from '../../lib/keybindings'
 import { getOpenTabIds } from '../../lib/sessionTabs'
 import SessionCloseButton from '../session/SessionCloseButton'
 import NewTerminalButton from '../session/NewTerminalButton'
+import OutsideTerminals from './OutsideTerminals'
+import { handOutSession, outsideWindow } from '../../lib/terminalMoves'
+import { useT } from '../../lib/i18n'
 import '../session/sessionIdentity.css'
 import './terminal-tabs.css'
 
 export default function TerminalTabs() {
+  const t = useT()
   const ids = useStore((s) => s.openTabs)
   const sessions = useStore((s) => s.sessions)
   const activeId = useStore((s) => s.activeSessionId)
@@ -23,6 +27,8 @@ export default function TerminalTabs() {
   const suppressClick = useRef(false)
   const [dragId, setDragId] = useState(null)
   const [drop, setDrop] = useState(null)
+  // A tab dragged past the window's edge: releasing it there hands it to Terminal.
+  const [leaving, setLeaving] = useState(null)
   const tabs = getOpenTabIds({ openTabs: ids, sessions }).map((id) => sessions[id])
   const moveTab = (fromId, toId, position) => useStore.getState().moveTab(fromId, toId, position)
   const finishDrag = () => {
@@ -32,6 +38,7 @@ export default function TerminalTabs() {
     if (drag?.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId)
     setDragId(null)
     setDrop(null)
+    setLeaving(null)
   }
   const targetAt = (x, y) => {
     const list = listRef.current
@@ -79,13 +86,13 @@ export default function TerminalTabs() {
           const shortcut = index < 9 ? formatKeyCombo(getTabSwitchCombo(String(index + 1))) : ''
           const combo = index < 9 ? getTabSwitchCombo(String(index + 1)) : null
           return <div key={session.id}
-            className={`ive-terminal-tab${selected ? ' is-active' : ''}${dragId === session.id ? ' is-dragging' : ''}${drop?.id === session.id && dragId !== session.id ? ` is-drop-${drop.position}` : ''}`}
+            className={`ive-terminal-tab${selected ? ' is-active' : ''}${dragId === session.id ? ' is-dragging' : ''}${leaving === session.id ? ' is-leaving' : ''}${drop?.id === session.id && dragId !== session.id ? ` is-drop-${drop.position}` : ''}`}
             role="presentation">
             <button type="button" role="tab" data-tab-id={session.id} data-chrome-button
               ref={session.id === activeId ? activeRef : null} aria-selected={selected}
               aria-keyshortcuts={combo ? `${combo.ctrl ? 'Control' : 'Meta'}+${index + 1}` : undefined}
               tabIndex={session.id === activeId || (!activeId && index === 0) ? 0 : -1}
-              title={[session.name, project?.path, shortcut, 'Drag to reorder (or Alt+Shift+Left/Right)'].filter(Boolean).join(' · ')}
+              title={[session.name, project?.path, shortcut, `Drag to reorder (or Alt+Shift+Left/Right), ${t('moves.dragOut')}`].filter(Boolean).join(' · ')}
               // Pointer dragging also works in the desktop app, whose native
               // Finder-file handler consumes HTML5 drag/drop events.
               draggable={false}
@@ -106,15 +113,25 @@ export default function TerminalTabs() {
                   setDragId(drag.id)
                   trackDrag()
                 }
-                if (drag.active) event.preventDefault()
+                if (drag.active) {
+                  event.preventDefault()
+                  const outside = outsideWindow(event.clientX, event.clientY)
+                  if (outside !== !!drag.outside) {
+                    drag.outside = outside
+                    setLeaving(outside ? drag.id : null)
+                  }
+                }
               }}
               onPointerUp={(event) => {
                 const drag = dragging.current
                 if (!drag || drag.pointerId !== event.pointerId) return
                 if (drag.active) {
                   event.preventDefault()
-                  const target = targetAt(event.clientX, event.clientY)
-                  if (target) moveTab(drag.id, target.id, target.position)
+                  if (outsideWindow(event.clientX, event.clientY)) handOutSession(drag.id)
+                  else {
+                    const target = targetAt(event.clientX, event.clientY)
+                    if (target) moveTab(drag.id, target.id, target.position)
+                  }
                 }
                 finishDrag()
               }}
@@ -153,6 +170,8 @@ export default function TerminalTabs() {
           </div>
         })}
       </div>
+      {leaving && <div className="ive-tab-leaving" role="status"><SquareArrowOutUpRight size={14} aria-hidden="true" />{t('moves.releaseOut')}</div>}
+      <OutsideTerminals targetAt={targetAt} onTarget={setDrop} />
       <NewTerminalButton compact />
     </div>
   )

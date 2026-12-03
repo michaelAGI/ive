@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { X, Pencil, Copy, CopyPlus, ClipboardCopy, Download, Trash2, Sparkles, FileText, Square, ExternalLink, Archive, ArchiveRestore } from 'lucide-react'
+import { X, Pencil, Copy, CopyPlus, ClipboardCopy, Download, Trash2, Sparkles, FileText, Square, ExternalLink, Archive, ArchiveRestore, SquareArrowOutUpRight } from 'lucide-react'
 import useStore from '../../state/store'
 import { api } from '../../lib/api'
 import { closeSession, deleteSessionWithConfirm } from '../../lib/sessionActions'
 import { requestSessionRename } from '../../lib/sessionRename'
 import useEscapeToClose from '../../hooks/useEscapeToClose'
+import { t } from '../../lib/i18n'
+import { handOutSession } from '../../lib/terminalMoves'
 
 // The session menu, in one place: the project tree (right-click or "…"),
 // board tiles and cards (useSessionChipMenu). Open, Rename, Clone, Learn
@@ -137,8 +139,11 @@ export default function SessionContextMenu({ x, y, session, onClose, onOpenSumma
     close()
   }
   const handleLearn = () => { close(); learnFrom(session) }
+  // The same move as dragging its tab out of the window (TerminalTabs).
+  const handleHandOut = () => { close(); handOutSession(session.id) }
 
   const isRunning = session.status === 'running'
+  const canHandOut = !conversation && !session.archived && ['shell', 'claude', 'codex'].includes((session.cli_type || 'claude').toLowerCase())
   const items = [
     { icon: ExternalLink, label: 'Open', action: handleOpen },
     { icon: Pencil, label: 'Rename', action: handleRename },
@@ -148,6 +153,7 @@ export default function SessionContextMenu({ x, y, session, onClose, onOpenSumma
     ...(!conversation ? [{ icon: ClipboardCopy, label: 'Copy output', action: handleCopyOutput }] : []),
     { icon: Copy, label: 'Copy last message', action: handleCopyMessages },
     { icon: Download, label: 'Export', action: handleExport },
+    ...(canHandOut ? [{ icon: SquareArrowOutUpRight, label: t('moves.continueInTerminal'), action: handleHandOut }] : []),
     null,
     ...(onOpenSummary ? [{ icon: FileText, label: 'Summary', action: handleOpenSummary }] : []),
     { icon: session.archived ? ArchiveRestore : Archive, label: session.archived ? (conversation ? 'Restore chat' : 'Restore session') : conversation ? 'Archive chat' : 'Close session', action: handleArchive },

@@ -1,0 +1,41 @@
+// Terminals in and out of IVE (lib/terminalMoves.js, shell/OutsideTerminals.jsx).
+import { registerDictionary } from '../i18n.js'
+
+registerDictionary('moves', {
+  en: {
+    title: 'Terminals outside IVE',
+    titleCount: 'Terminals outside IVE, {count} can move in',
+    bringIn: 'Bring in',
+    bringInNamed: 'Bring {label} in {folder} into IVE',
+    empty: 'No other terminal windows are open.',
+    hint: 'Drag one into the tab bar. Drag a tab out of this window to continue it in Terminal.',
+    shell: 'Shell',
+    terminal: 'Terminal',
+    releaseIn: 'Release to bring it into IVE',
+    releaseOut: 'Release to continue in Terminal',
+    dragOut: 'drag out of the window to continue in Terminal',
+    handedOut: '“{name}” continues in {app}.',
+    handedOutAgent: '“{name}” continues in {app} with its conversation.',
+    handOutFailed: 'The terminal could not move to Terminal.',
+    pullFailed: 'The terminal could not move into IVE.',
+    continueInTerminal: 'Continue in Terminal',
+  },
+  de: {
+    title: 'Terminals außerhalb von IVE',
+    titleCount: 'Terminals außerhalb von IVE, {count} können herein',
+    bringIn: 'Hereinholen',
+    bringInNamed: '{label} in {folder} in IVE holen',
+    empty: 'Keine anderen Terminalfenster offen.',
+    hint: 'Zieh eines in die Tab-Leiste. Zieh einen Tab aus diesem Fenster, um ihn im Terminal fortzusetzen.',
+    shell: 'Shell',
+    terminal: 'Terminal',
+    releaseIn: 'Loslassen, um es in IVE zu holen',
+    releaseOut: 'Loslassen, um im Terminal weiterzumachen',
+    dragOut: 'aus dem Fenster ziehen, um im Terminal weiterzumachen',
+    handedOut: '„{name}“ läuft jetzt in {app} weiter.',
+    handedOutAgent: '„{name}“ läuft mit dem Gespräch in {app} weiter.',
+    handOutFailed: 'Das Terminal konnte nicht ins Terminal wechseln.',
+    pullFailed: 'Das Terminal konnte nicht in IVE wechseln.',
+    continueInTerminal: 'Im Terminal fortsetzen',
+  },
+})

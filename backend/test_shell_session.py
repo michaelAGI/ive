@@ -306,6 +306,17 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cache["s1"], "shell")
         self.assertEqual(started, [("s1", "full")])
         self.assertNotIn("s1", start_times)  # no agent initial-render collapse
+
+        # A terminal pulled in from outside IVE starts in that terminal's folder,
+        # once; the next start of the same session is back in the project.
+        import terminal_handoff
+        with tempfile.TemporaryDirectory() as moved:
+            terminal_handoff.remember_start_dir("s1", moved)
+            pty.start_session.reset_mock()
+            with patch.dict(os.environ, {"SHELL": "/bin/sh"}):
+                await server._autostart_session_pty("s1", cols=100, rows=30)
+            self.assertEqual(pty.start_session.await_args[0][1], moved)
+        self.assertIsNone(terminal_handoff.take_start_dir("s1"))
         broadcast.assert_awaited_with({"session_id": "s1", "type": "status", "status": "idle",
                                       "agentState": "idle", "terminal_activity": "idle", "pty_alive": True})
 
