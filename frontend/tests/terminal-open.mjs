@@ -10,6 +10,12 @@
 // the top of src/components/chat/Terminal.jsx): no tile crops its terminal
 // and none scrolls sideways.
 //
+// Where a terminal opens today: a plain terminal (shell) fills its tab right
+// away. An agent session opens as a chat with its terminal parked
+// (src/screens/SessionScreen.jsx); the header's Terminal button opens it in
+// the drawer. Its PTY started while parked, so that first opening resizes the
+// PTY once.
+//
 //   node tests/terminal-open.mjs            # checks + screenshots
 //   IVE_SHOT_DIR=../review-terminal/after node tests/terminal-open.mjs
 import assert from 'node:assert/strict'
@@ -79,8 +85,9 @@ async function setup(viewport, { sessions, openTabs = [], board = true, activeSe
     localStorage.setItem('cc-pwa-install-dismissed-v1', '1')
     localStorage.setItem('ive_client_name', 'Terminal QA')
     localStorage.setItem('cc-soundEnabled', '0')
-    // The board with terminal tiles only exists in the Dev experience.
-    if (board) localStorage.setItem('ive.experience-mode.v1', JSON.stringify({ mode: 'dev' }))
+    // The board only exists in the Dev experience: with terminal tiles, or
+    // with chat tiles when terminal board mode is off (`board: false`).
+    localStorage.setItem('ive.experience-mode.v1', JSON.stringify({ mode: 'dev' }))
     localStorage.setItem('cc-terminalBoardMode', board ? '1' : '0')
     localStorage.removeItem('cc-gridColumns')
     localStorage.removeItem('ive.terminal-drawer')
@@ -110,7 +117,8 @@ async function setup(viewport, { sessions, openTabs = [], board = true, activeSe
     else if (p === '/sessions' && method === 'GET') value = state.sessions
     else if (p === '/sessions' && method === 'POST') {
       const body = req.postDataJSON() || {}
-      const s = mkSession(100 + state.created++, { name: body.name || `New agent ${state.created}`, status: 'idle', pty_alive: false })
+      // Like the backend, keep the requested kind: "shell" is a plain terminal.
+      const s = mkSession(100 + state.created++, { name: body.name || `New agent ${state.created}`, cli_type: body.cli_type || 'claude', status: 'idle', pty_alive: false })
       state.sessions.push(s); value = s
     }
     else if (p === '/cli-info/features') value = cliFeatures
@@ -188,6 +196,22 @@ const sizeMsgs = (msgs, id) => msgs.filter((m) => m.id === id && m.action !== 'i
 const lastPty = (msgs, id) => sizeMsgs(msgs, id).at(-1)
 const firstPty = (msgs, id) => sizeMsgs(msgs, id)[0]
 const shot = (page, name) => page.screenshot({ path: join(shotDir, `${name}.png`) })
+const until = async (fn, ms = 10000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await fn()) return true
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return false
+}
+// An agent session opens as a chat. The header's Terminal button (⌘J) opens
+// its terminal in the drawer and hands it the keyboard.
+async function openTerminal(page, id) {
+  await page.locator(`.ive-session-screen[data-session-view="${id}"]`).waitFor()
+  await page.locator('.ive-header').getByRole('button', { name: /^Terminal(?: \(.+\))?$/ }).click()
+  await page.waitForFunction((id) => document.querySelector(`[data-session-view="${id}"] .xterm`), id)
+}
+const onBoard = (page) => page.locator('[data-board-screen]').waitFor({ timeout: 5000 }).then(() => true, () => false)
 
 const viewports = [
   { name: '1440x900', width: 1440, height: 900 },
@@ -214,7 +238,9 @@ try {
       const tiles = await Promise.all(ids.map((x) => inspect(page, x)))
       const shown = ids.filter((x, i) => tiles[i].shown)
       const detail = shown.map((x) => { const t = tiles[ids.indexOf(x)]; const l = lastPty(ptyMsgs, x); return `${x} xterm ${t.size.cols}x${t.size.rows} pty ${l?.cols}x${l?.rows} in ${t.cell.w}x${t.cell.h}px` }).join(', ')
-      check(`${vp.name} ${label}: tiles show their terminals`, shown.length > 0, `${shown.length} of ${ids.length}`)
+      // A tile parks its terminal only while it is off screen.
+      const onScreen = ids.filter((x, i) => tiles[i].inViewport)
+      check(`${vp.name} ${label}: every tile on screen shows its terminal`, shown.length > 0 && onScreen.every((x) => shown.includes(x)), `${shown.length} shown, ${onScreen.length} of ${ids.length} on screen`)
       check(`${vp.name} ${label}: every shown PTY has the size of its tile's xterm`, shown.every((x) => { const t = tiles[ids.indexOf(x)]; const l = lastPty(ptyMsgs, x); return !!l && l.cols === t.size.cols && l.rows === t.size.rows }), detail)
       check(`${vp.name} ${label}: nothing to scroll sideways, nothing cropped, last row not cut off`, shown.every((x) => { const t = tiles[ids.indexOf(x)]; return t.hScroll === false && t.cropped === false && t.lastRowCut === false }),
         shown.map((x) => { const t = tiles[ids.indexOf(x)]; return `${t.hScroll}/${t.cropped}/${t.lastRowCut}` }).join(','))
@@ -239,56 +265,83 @@ try {
     await context.close()
   }
   for (const vp of viewports) {
-    // 1. "+" in the top bar -> dialog -> Create Session, with 4 terminals already open.
-    {
+    // 1. "+" in the header -> "New tab" chooser, with 4 terminals already open.
+    //    It offers a Terminal (a shell that fills the tab right away) and a
+    //    Session (an agent; the full dialog and then "Create Session").
+    for (const kind of ['terminal', 'session']) {
       const { context, page, ptyMsgs, errors } = await setup(vp, { sessions: four, openTabs: four.map((s) => s.id) })
-      await shot(page, `${vp.name}-0-grid-before`)
-      await page.getByRole('button', { name: 'Create a new session' }).click()
-      // "+" opens the quick start prompt; the full dialog is one link away.
-      await page.locator('[data-quick-start]').getByRole('button', { name: /Set up session/ }).click()
-      await page.getByRole('button', { name: 'Create Session' }).click()
+      const label = `${vp.name} new ${kind}`
       const id = 's100'
-      await page.waitForFunction((id) => document.querySelector(`[data-session-view="${id}"] .xterm`), id)
+      if (kind === 'terminal') await shot(page, `${vp.name}-0-grid-before`)
+      await page.getByRole('button', { name: 'Create a new session' }).click()
+      const chooser = page.locator('[data-quick-start]')
+      if (kind === 'terminal') {
+        await chooser.getByRole('button', { name: /^Terminal Your shell/ }).click()
+        await page.waitForFunction((id) => document.querySelector(`[data-session-view="${id}"] .xterm`), id)
+      } else {
+        await chooser.getByRole('button', { name: /^Session Choose an agent/ }).click()
+        await page.getByRole('button', { name: 'Create Session' }).click()
+        // The agent session opens as a chat; its PTY starts right away, with
+        // the terminal still parked. Then open the terminal.
+        await page.locator(`.ive-session-screen[data-session-view="${id}"]`).waitFor()
+        const started = await until(() => !!firstPty(ptyMsgs, id))
+        const chat = await inspect(page, id)
+        check(`${label}: opens as a chat on screen, its PTY started with the terminal parked`, started && chat.visible && chat.inViewport && chat.active && !chat.shown, JSON.stringify(chat.cell))
+        await openTerminal(page, id)
+      }
       await page.waitForTimeout(1500)
       const g = await inspect(page, id)
       const first = firstPty(ptyMsgs, id), last = lastPty(ptyMsgs, id)
-      await shot(page, `${vp.name}-1-new-session`)
-      check(`${vp.name} new: terminal fully on screen`, g.visible && g.inViewport, JSON.stringify(g.cell))
-      check(`${vp.name} new: terminal gets keyboard focus`, g.focused && g.active)
-      check(`${vp.name} new: uses most of the window (>=60% width)`, g.cell.w >= (vp.width - 300) * 0.6, `${g.cell.w}px`)
-      check(`${vp.name} new: PTY started with fitted size`, first && first.action === 'start_pty' && g.size && first.cols === g.size.cols && first.rows === g.size.rows, `start ${first?.cols}x${first?.rows}, shown ${g.size?.cols}x${g.size?.rows}`)
-      check(`${vp.name} new: PTY size matches xterm`, last && last.cols === g.size.cols && last.rows === g.size.rows, `pty ${last?.cols}x${last?.rows}`)
-      check(`${vp.name} new: no horizontal scrollbar`, g.hScroll === false)
-      check(`${vp.name} new: last row not cut off`, g.lastRowCut === false && g.vScroll === false)
-      check(`${vp.name} new: no wasted rows/cols`, g.unusedRows <= 1 && g.unusedCols <= 2, `rows ${g.unusedRows} cols ${g.unusedCols}`)
+      await shot(page, `${vp.name}-1-new-${kind}`)
+      check(`${label}: terminal fully on screen`, g.visible && g.inViewport && g.shown, JSON.stringify(g.cell))
+      check(`${label}: terminal gets keyboard focus`, g.focused && g.active)
+      check(`${label}: uses most of the window (>=60% width)`, g.cell.w >= (vp.width - 300) * 0.6, `${g.cell.w}px`)
+      check(`${label}: PTY size matches xterm`, last && last.cols === g.size.cols && last.rows === g.size.rows, `pty ${last?.cols}x${last?.rows}`)
+      check(`${label}: no horizontal scrollbar`, g.hScroll === false)
+      check(`${label}: last row not cut off`, g.lastRowCut === false && g.vScroll === false)
+      check(`${label}: no wasted rows/cols`, g.unusedRows <= 1 && g.unusedCols <= 2, `rows ${g.unusedRows} cols ${g.unusedCols}`)
       // The backend ignores same-size resizes, so only distinct sizes cause a
-      // TUI redraw (SIGWINCH). A freshly opened agent should never get one.
+      // TUI redraw (SIGWINCH).
       const sizes = new Set(sizeMsgs(ptyMsgs, id).map((m) => `${m.cols}x${m.rows}`))
-      check(`${vp.name} new: PTY never resized after start (no TUI redraw)`, sizes.size === 1, [...sizes].join(' -> '))
-      // Way back to the overview must be obvious and work.
-      const back = page.getByRole('button', { name: 'Back to overview', exact: true }).first()
-      check(`${vp.name} new: "Back to overview" visible`, await back.isVisible().catch(() => false))
-      if (await back.isVisible().catch(() => false)) {
-        await back.click(); await page.waitForTimeout(900)
-        await shot(page, `${vp.name}-2-back-to-overview`)
-        check(`${vp.name} overview: the session just used stays on screen`, (await inspect(page, id)).inViewport)
+      if (kind === 'terminal') {
+        // A freshly opened terminal should never get one.
+        check(`${label}: PTY started with fitted size`, first && first.action === 'start_pty' && g.size && first.cols === g.size.cols && first.rows === g.size.rows, `start ${first?.cols}x${first?.rows}, shown ${g.size?.cols}x${g.size?.rows}`)
+        check(`${label}: PTY never resized after start (no TUI redraw)`, sizes.size === 1, [...sizes].join(' -> '))
+      } else {
+        // The agent's PTY started before its terminal had a box, so opening
+        // the terminal may resize it once (fit rule 4), never more.
+        const starts = sizeMsgs(ptyMsgs, id).filter((m) => m.action === 'start_pty').length
+        check(`${label}: PTY started once`, first?.action === 'start_pty' && starts === 1, `${starts} start_pty`)
+        check(`${label}: PTY resized at most once when its terminal opened (one TUI redraw)`, sizes.size <= 2, [...sizes].join(' -> '))
+      }
+      // Way back to the overview must be obvious and work: "Overview" in the sidebar.
+      const back = page.locator('#ive-project-sidebar [data-nav="board"]')
+      const backVisible = await back.isVisible().catch(() => false)
+      check(`${label}: "Overview" visible in the sidebar`, backVisible && /^Overview/.test((await back.innerText()).trim()))
+      if (backVisible) {
+        await back.click()
+        check(`${label} overview: "Overview" leads back to the board`, await onBoard(page))
+        await page.waitForTimeout(900)
+        await shot(page, `${vp.name}-2-${kind}-back-to-overview`)
+        check(`${label} overview: the session just used stays on screen`, (await inspect(page, id)).inViewport)
         const ids = ['s0', 's1', 's2', 's3', id]
         const after = await Promise.all(ids.map((x) => inspect(page, x)))
         const mism = ids.filter((x, i) => { const l = lastPty(ptyMsgs, x); return after[i].shown && l && (l.cols !== after[i].size.cols || l.rows !== after[i].size.rows) })
-        check(`${vp.name} overview: every visible PTY matches its cell`, mism.length === 0, mism.join(','))
-        check(`${vp.name} overview: no scrollbars, nothing cropped`, after.every((a) => !a.shown || (a.hScroll === false && a.cropped === false)), after.map((a) => `${a.hScroll}/${a.cropped}`).join(','))
+        check(`${label} overview: every visible PTY matches its cell`, mism.length === 0, mism.join(','))
+        check(`${label} overview: no scrollbars, nothing cropped`, after.every((a) => !a.shown || (a.hScroll === false && a.cropped === false)), after.map((a) => `${a.hScroll}/${a.cropped}`).join(','))
       }
-      check(`${vp.name} no page errors`, errors.length === 0, errors.join(' | '))
+      check(`${label}: no page errors`, errors.length === 0, errors.join(' | '))
       await context.close()
     }
-    // 2. Clicking an existing session in the sidebar while 4 are open.
+    // 2. Clicking an existing session in the sidebar while 4 are open: it
+    //    opens as a chat, its terminal is one click away.
     {
       const sessions = [...four, mkSession(4)]
       const { context, page, errors } = await setup(vp, { sessions, openTabs: four.map((s) => s.id) })
       const item = page.getByText('Agent 5', { exact: true }).first()
       if (await item.isVisible().catch(() => false)) {
         await item.click()
-        await page.waitForFunction(() => document.querySelector('[data-session-view="s4"] .xterm'))
+        await openTerminal(page, 's4')
         await page.waitForTimeout(1200)
         const g = await inspect(page, 's4')
         await shot(page, `${vp.name}-3-open-existing`)
@@ -301,43 +354,53 @@ try {
       await context.close()
     }
   }
-  // 4. Overview scrolled down, expand the last cell: it must start on screen.
+  // 4. Overview scrolled down, open the last tile: it must start on screen.
+  //    Eight sessions, so that the board really scrolls at this size.
   {
-    const ctx = await setup({ width: 1280, height: 800 }, { sessions: four, openTabs: four.map((s) => s.id) })
-    const { context, page } = ctx
-    await page.evaluate(() => { const g = document.querySelector('[data-terminal-grid]') || document.querySelector('[data-session-view]').parentElement; g.scrollTop = g.scrollHeight })
+    const eight = Array.from({ length: 8 }, (_, i) => mkSession(i))
+    const { context, page, ptyMsgs } = await setup({ width: 1280, height: 800 }, { sessions: eight, openTabs: eight.map((s) => s.id) })
+    const scrollTop = await page.evaluate(() => { const g = document.querySelector('[data-terminal-grid]') || document.querySelector('[data-session-view]').parentElement; g.scrollTop = g.scrollHeight; return g.scrollTop })
+    check('scrolled overview: the board is scrolled down', scrollTop > 0, `scrollTop ${scrollTop}`)
     await page.waitForTimeout(300)
-    await page.getByRole('button', { name: 'Expand Agent 4', exact: true }).click()
+    await page.getByRole('button', { name: 'Open Agent 8', exact: true }).click()
+    await openTerminal(page, 's7')
     await page.waitForTimeout(900)
-    const g = await inspect(page, 's3')
-    await shot(page, 'scrolled-overview-expand')
-    check('expand from scrolled overview: focused terminal fully on screen', g.visible && g.inViewport && g.cell.y < 250, JSON.stringify(g.cell))
-    check('expand from scrolled overview: keyboard focus in terminal', g.focused)
-    // 5. Escape typed in the terminal goes to the agent (interrupt), it
-    //    must not throw the user out of the focus view.
-    const { ptyMsgs } = ctx
+    const g = await inspect(page, 's7')
+    await shot(page, 'scrolled-overview-open')
+    check('open from scrolled overview: focused terminal fully on screen', g.visible && g.inViewport && g.shown && g.cell.y < 250, JSON.stringify(g.cell))
+    check('open from scrolled overview: keyboard focus in terminal', g.focused)
+    // 5. Escape. In an opened session it leads back to the Board, also when
+    //    typed in the terminal, and is then not sent to the agent (the Escape
+    //    stack in App.jsx: "Session → Board, including when the enlarged
+    //    terminal has focus"; terminal-doubleclick.mjs holds the same).
+    const escapes = (id) => ptyMsgs.filter((m) => m.action === 'input' && m.id === id && m.data === '\x1b').length
     await page.keyboard.press('Escape')
+    check('Escape inside the session terminal returns to the Board', await onBoard(page))
+    check('Escape inside the session terminal is not sent to the agent', escapes('s7') === 0, `${escapes('s7')}`)
+    //    On the Board there is no level to leave: Escape typed in a tile's
+    //    terminal goes to the agent (interrupt) and the Board stays.
+    await page.locator('[data-session-view="s6"] .xterm-screen').click({ position: { x: 40, y: 25 } })
     await page.waitForTimeout(300)
-    check('Escape inside the terminal stays in focus view', await page.getByRole('button', { name: 'Back to overview', exact: true }).first().isVisible())
-    check('Escape inside the terminal reaches the agent', ptyMsgs.some((m) => m.action === 'input' && m.id === 's3' && m.data === '\x1b'))
+    await page.keyboard.press('Escape')
+    check('Escape inside a board terminal reaches the agent', await until(() => escapes('s6') === 1, 3000), `${escapes('s6')}`)
+    check('Escape inside a board terminal stays on the Board', await page.locator('[data-board-screen]').isVisible())
     // Escape outside the terminal still returns to the overview.
-    if (!await page.getByRole('button', { name: 'Back to overview', exact: true }).first().isVisible()) await page.locator('.ive-terminal-toolbar[data-view-level="overview"]').getByRole('button').last().click()
-    await page.locator('.ive-terminal-switcher').getByRole('button', { name: 'Agent 2', exact: true }).click()
-    // Selecting a session hands the keyboard to its terminal (focus restore),
-    // so move focus back to the chrome before testing chrome Escape.
+    await page.getByRole('button', { name: 'Open Agent 2', exact: true }).click()
+    await page.locator('.ive-session-screen[data-session-view="s1"]').waitFor()
+    // Opening a session hands the keyboard to its message box, so move focus
+    // back to the chrome before testing chrome Escape.
     await page.waitForTimeout(300)
     await page.evaluate(() => document.activeElement?.blur())
     await page.keyboard.press('Escape')
-    await page.locator('.ive-terminal-toolbar[data-view-level="overview"]').getByRole('button').last().waitFor()
-    check('Escape outside the terminal returns to overview', true)
+    check('Escape outside the terminal returns to overview', await onBoard(page))
     await context.close()
   }
-  // 6. Default chat view (terminal board mode off): the new session is shown
-  //    large as well, not appended below the fold.
+  // 6. Board with chat tiles (terminal board mode off): the new session is
+  //    shown large as well, not appended below the fold.
   {
     const { context, page, errors } = await setup({ width: 1440, height: 900 }, { sessions: four, openTabs: four.map((s) => s.id), board: false })
     await page.getByRole('button', { name: 'Create a new session' }).click()
-    await page.locator('[data-quick-start]').getByRole('button', { name: /Set up session/ }).click()
+    await page.locator('[data-quick-start]').getByRole('button', { name: /^Session Choose an agent/ }).click()
     await page.getByRole('button', { name: 'Create Session' }).click()
     await page.waitForFunction(() => document.querySelector('[data-session-view="s100"]'))
     await page.waitForTimeout(1200)

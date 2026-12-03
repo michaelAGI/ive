@@ -29,8 +29,11 @@ export default function TerminalSlot({ sessionId, mode = 'full', focusOnMount = 
       return undefined
     }
     setTileVisible(false)
-    const observer = new IntersectionObserver(([entry]) => {
-      setTileVisible(entry.isIntersecting)
+    // One delivery can carry several changes of the same tile, oldest first
+    // (the grid goes from one column to its real columns right after mount):
+    // only the last one says where the tile is now.
+    const observer = new IntersectionObserver((entries) => {
+      setTileVisible(entries[entries.length - 1].isIntersecting)
     }, { root: el.closest('[data-terminal-grid]'), rootMargin: '160px', threshold: 0 })
     observer.observe(el)
     return () => observer.disconnect()
