@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import threading
 import shlex
 import signal
@@ -375,7 +376,15 @@ class RouteTests(tqs.QuickStartTests):
         self.outside = []
         self.inside = None
         self.start_dirs = {}
+        self.launched = []
         self.routes = self.build_routes()
+
+    async def native_launch(self, config, session_id):
+        # What IVE's own start would run: account HOME, model, IVE's system prompt.
+        self.launched.append(session_id)
+        argv = ["claude", "--resume", config["native_session_id"], "--model", "opus",
+                "--append-system-prompt", "You are an IVE worker. Commit with attribution."]
+        return argv, {"HOME": "/Users/max/.ive/account_homes/claude/a 1", "IVE_ALLOY_ENABLED": "0", "bad key": "x"}, config["workspace_path"]
 
     def fake_list(self, exclude_under=()):
         self.assertEqual(tuple(exclude_under), (os.getpid(),))
@@ -394,7 +403,8 @@ class RouteTests(tqs.QuickStartTests):
     def build_routes(self):
         base = self.build_server()
         deps = dict(
-            get_db=database.get_db, get_auth=lambda request: request.get("auth"), os=os, shlex=shlex,
+            get_db=database.get_db, get_auth=lambda request: request.get("auth"), os=os, shlex=shlex, re=re,
+            _native_cli_launch=self.native_launch,
             _handoff=self.handoff, pty_mgr=self.pty, broadcast=self.broadcast,
             _session_visible_to_request=lambda cfg, request: True,
             _session_cli_home=lambda cli, account: None,
@@ -517,10 +527,15 @@ class RouteTests(tqs.QuickStartTests):
         self.assertEqual((response.status, tqs.payload(response)["error"]),
                          (409, "Claude Code is still working. Drag the tab out again when it is done."))
         self.pty.stop_session.assert_not_awaited()
+        self.assertEqual(self.launched, [])
         response = await self.routes.hand_out_session(tqs.FakeRequest(match_info={"id": sid}))
         self.assertEqual(response.status, 200, response.text)
         [(path, script)] = self.opened
-        self.assertIn(f"\nclaude --resume {CLAUDE_ID}\n", script)
+        # Resumed as IVE runs it, the system prompt included (Claude Code does not keep it).
+        self.assertIn(f"\nHOME='/Users/max/.ive/account_homes/claude/a 1' IVE_ALLOY_ENABLED=0 claude --resume {CLAUDE_ID} "
+                      "--model opus --append-system-prompt 'You are an IVE worker. Commit with attribution.'\n", script)
+        self.assertNotIn("bad key", script)
+        self.assertEqual(self.launched, [sid])
 
     async def test_a_plain_shell_opens_terminal_in_its_current_folder(self):
         sid = await self.shell_session()

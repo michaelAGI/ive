@@ -8906,11 +8906,15 @@ async def hand_out_session(request: web.Request) -> web.Response:
             # Stopping it now would cut the turn off halfway.
             return web.json_response({"error": f"{_handoff.AGENTS[cli]} is still working. "
                                                "Drag the tab out again when it is done."}, status=409)
-        cwd = config.get("_resume_worktree_path") or cwd
-        kind, command = cli, _handoff.resume_command(cli, native)
-        home = _session_cli_home(cli, config.get("account_id"))
-        if home:
-            command = f"HOME={shlex.quote(str(home))} {command}"
+        # Started the way IVE starts it (account, model, IVE's system prompt), so
+        # the conversation resumes as it was; see _native_cli_launch.
+        argv, env, folder = await _native_cli_launch(config, session_id)
+        if not any(native in arg for arg in argv):
+            return web.json_response({"error": "This session has no conversation to continue yet."}, status=409)
+        cwd = config.get("_resume_worktree_path") or folder or cwd
+        assignments = [f"{key}={shlex.quote(str(value))}" for key, value in env.items()
+                       if value is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)]
+        kind, command = cli, " ".join([*assignments, shlex.join(argv)])
         await pty_mgr.stop_session(session_id)
     else:
         return web.json_response({"error": "This session cannot open outside IVE."}, status=400)
@@ -8923,7 +8927,7 @@ async def hand_out_session(request: web.Request) -> web.Response:
     except Exception as exc:
         path.unlink(missing_ok=True)
         logger.warning("Opening Terminal for %s failed: %s", session_id[:8], exc)
-        return web.json_response({"error": "Terminal could not be opened.", "command": command}, status=502)
+        return web.json_response({"error": "Terminal could not be opened."}, status=502)
     if pty_mgr.is_alive(session_id):
         await pty_mgr.stop_session(session_id)
     db = await get_db()
@@ -23833,49 +23837,10 @@ def _popout_terminal_script(target: str, command: str) -> str:
     )
 
 
-async def pop_out_session(request: web.Request) -> web.Response:
-    """POST /api/sessions/{id}/pop-out
-
-    Opens the session in a native OS terminal (Terminal.app / iTerm2 on macOS).
-    Builds the same CLI command as start_pty would, but instead of spawning a
-    PTY inside Commander, opens a real terminal window. Hooks still relay events
-    back to Commander so session state, tool tracking, and subagent tracking
-    all continue to work.
-
-    The session is marked as is_external=1 so the frontend knows to show a
-    status card instead of an xterm.js terminal.
-    """
-    import shlex
-    import sys
-
-    session_id = request.match_info["id"]
-
-    config = await get_session_config(session_id)
-    if not config:
-        return web.json_response({"error": "Session not found"}, status=400)
-
-    # Check workspace has native terminals enabled
-    workspace_id = config.get("workspace_id", "")
-    db_check = await get_db()
-    try:
-        cur = await db_check.execute(
-            "SELECT native_terminals_enabled FROM workspaces WHERE id = ?",
-            (workspace_id,),
-        )
-        ws_row = await cur.fetchone()
-        if not ws_row or not ws_row["native_terminals_enabled"]:
-            return web.json_response(
-                {"error": "Native terminals not enabled for this workspace"},
-                status=400,
-            )
-    finally:
-        await db_check.close()
-
-    # Stop existing PTY if running (can't have both)
-    if pty_mgr.is_alive(session_id):
-        await _stop_session_expected(session_id)
-
-    # Build CLI command via UnifiedSession (same logic as start_pty)
+async def _native_cli_launch(config: dict, session_id: str) -> tuple[list[str], dict[str, str], str]:
+    """The agent's command line, env and folder as IVE starts it, for a terminal
+    outside IVE (pop-out and hand-out): it resumes the conversation and repeats
+    IVE's system prompt, which Claude Code does not keep in its transcript."""
     cli_type = config.get("cli_type", "claude")
     launch_config = await _launch_config_for_session(config)
     session_obj = UnifiedSession(cli_type, launch_config)
@@ -23922,6 +23887,54 @@ async def pop_out_session(request: web.Request) -> web.Response:
         session_obj.append_system_prompt(popout_prompt)
 
     cmd = session_obj.build_command()
+    return cmd, profile_env, workspace_path
+
+
+async def pop_out_session(request: web.Request) -> web.Response:
+    """POST /api/sessions/{id}/pop-out
+
+    Opens the session in a native OS terminal (Terminal.app / iTerm2 on macOS).
+    Builds the same CLI command as start_pty would, but instead of spawning a
+    PTY inside Commander, opens a real terminal window. Hooks still relay events
+    back to Commander so session state, tool tracking, and subagent tracking
+    all continue to work.
+
+    The session is marked as is_external=1 so the frontend knows to show a
+    status card instead of an xterm.js terminal.
+    """
+    import shlex
+    import sys
+
+    session_id = request.match_info["id"]
+
+    config = await get_session_config(session_id)
+    if not config:
+        return web.json_response({"error": "Session not found"}, status=400)
+
+    # Check workspace has native terminals enabled
+    workspace_id = config.get("workspace_id", "")
+    db_check = await get_db()
+    try:
+        cur = await db_check.execute(
+            "SELECT native_terminals_enabled FROM workspaces WHERE id = ?",
+            (workspace_id,),
+        )
+        ws_row = await cur.fetchone()
+        if not ws_row or not ws_row["native_terminals_enabled"]:
+            return web.json_response(
+                {"error": "Native terminals not enabled for this workspace"},
+                status=400,
+            )
+    finally:
+        await db_check.close()
+
+    # Stop existing PTY if running (can't have both)
+    if pty_mgr.is_alive(session_id):
+        await _stop_session_expected(session_id)
+
+    # Build CLI command via UnifiedSession (same logic as start_pty)
+    cli_type = config.get("cli_type", "claude")
+    cmd, profile_env, workspace_path = await _native_cli_launch(config, session_id)
 
     # Env vars for hook relay (critical — this is what keeps Commander connected)
     import session_proofs
