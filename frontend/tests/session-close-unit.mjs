@@ -166,3 +166,15 @@ test('explicitly opened archived history is a valid neighboring tab when another
   assert.deepEqual(getFocusableSessionIds(store.getState()), ['archived'])
   assert.deepEqual(starts, [])
 })
+
+test('closing a tab lands on the next tab of the strip before an opened archived history', () => {
+  store.setState({
+    sessions: { a: session('a'), archived: { ...session('archived'), archived: 1 }, b: session('b') },
+    openTabs: ['a', 'archived', 'b'], activeSessionId: 'a', showHome: false,
+  })
+  store.getState().closeTab('a')
+  assert.equal(store.getState().activeSessionId, 'b', 'the tab the strip shows next, not a view without a tab')
+  store.getState().closeTab('b')
+  assert.equal(store.getState().activeSessionId, 'archived', 'no tab left: the history view that is still open')
+  assert.equal(store.getState().showHome, false)
+})

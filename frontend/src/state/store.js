@@ -1132,11 +1132,13 @@ const useStore = create((set, get) => ({
       if (s.activeSessionId !== id) return { openTabs: tabs, terminalFocusRequest: focusRequest }
       // Pick the next active tab from the scope-visible set so the user
       // doesn't jump to a tab from another workspace they can't see.
-      // Not getOpenTabIds: that is the labelled tab strip, which leaves out
-      // archived history. A history view the user opened is still an open
-      // view, and closing its neighbour must land on it instead of on Home.
-      const visible = tabs.filter((t) => s.sessions[t] &&
-        (s.tabScope !== 'workspace' || !s.activeWorkspaceId || s.sessions[t].workspace_id === s.activeWorkspaceId))
+      const inScope = (t) => s.sessions[t] &&
+        (s.tabScope !== 'workspace' || !s.activeWorkspaceId || s.sessions[t].workspace_id === s.activeWorkspaceId)
+      // The tabs of the strip first. An archived conversation the user opened
+      // to read has no tab there, but it is still an open view: when no tab is
+      // left, closing lands on it instead of on Home.
+      const strip = getOpenTabIds({ openTabs: tabs, sessions: s.sessions }).filter(inScope)
+      const visible = strip.length ? strip : tabs.filter(inScope)
       // Prefer the next visible tab to the right, then the nearest to the left.
       const oldIdx = s.openTabs.indexOf(id)
       const nextInVisible = s.openTabs.slice(oldIdx + 1).find((t) => visible.includes(t))
