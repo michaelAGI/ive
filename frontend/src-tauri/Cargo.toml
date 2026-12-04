@@ -1,6 +1,6 @@
 [package]
 name = "ive"
-version = "1.0.42"
+version = "1.0.43"
 description = "IVE — local agent-orchestration desktop shell"
 authors = ["AIFOREU GmbH"]
 license = "Apache-2.0"
