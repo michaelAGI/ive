@@ -1,0 +1,9 @@
+{
+  "about": "IVE-owned native tools built next to the pinned ipb helper. Update the digests whenever a file here changes.",
+  "protocol": 1,
+  "files": {
+    "Makefile": "e30b823c71e84025d8b5e090476e00865f28aec4bee7a45a933c2d1f3afdf8ab",
+    "ive_frame.m": "1b3328865da1bf642aec138879739d3cab2d5caea6b8500b53acbe20a1faf074",
+    "ive_hid_resident.m": "72b5685011e7d84abe297e64a0ec2faafe31e0da1ca4ee24a26e41e3de96acf0"
+  }
+}

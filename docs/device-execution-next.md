@@ -1,14 +1,19 @@
 # Next IVE version: faster device tasks and photo review
 
-Status: initial execution improvements, implementation plan and interactive
-review prototype, 2026-11-22.
-Base: IVE 1.0.33 / `fa7844024147deee18d5f85c044b1a38f172f535`.
-Selected for release 1.0.34: action plus screenshot in one result, bounded inventory
-and prerequisite caches, bounded setup waiting, related agent instructions,
-timing fields, and Fable selection. The resident helper, guarded workflows and
-photo analysis/source integration below remain planned. See
-`packaging/RELEASE-1.0.34.md` for the implemented release scope; this plan does
-not establish a real-phone speed benchmark or a connected photo scanner.
+Status: 2026-12-06, branch `claude/device-realtime-20261206` on IVE 1.0.43
+(`a2ea4b2`). Section 1 below is implemented: resident input transport with
+automatic fallback, several actions per call, readiness facts, smaller frames
+and finer timing fields. It is covered by fake-based tests and by a local
+compile, link and self-check of the native tools. None of it has run against
+a real iPhone yet; "Status of section 1" lists what was built, what can be
+switched off and what a real-phone run still has to show. Sections 2 and 3
+(guarded workflows, photo analysis and source integration) remain planned.
+
+Earlier scope: release 1.0.34 shipped action plus screenshot in one result,
+bounded inventory and prerequisite caches, bounded setup waiting, related
+agent instructions, timing fields and Fable selection (see
+`packaging/RELEASE-1.0.34.md`). This plan does not establish a real-phone
+speed benchmark or a connected photo scanner.
 
 ## Product outcome
 
@@ -31,8 +36,9 @@ another screenshot internally solely to check dimensions/orientation. Setup
 asks the agent to poll background jobs. The native wrapper resolves service
 descriptors and starts helper processes repeatedly.
 
-Target design, with steps 1, 2 and bounded waiting from step 5 now implemented
-locally; the remaining steps still require implementation:
+Target design. Steps 1, 2 and the bounded waiting of step 5 shipped in 1.0.34.
+Steps 3 and 4 are implemented on the branch named above, with the limits
+listed under "Status of section 1":
 
 1. **Action with observation.** Extend `device_act` to return the next image,
    frame ID, dimensions, observation timestamp and input outcome in the same
@@ -65,6 +71,113 @@ outcome plus a capture error. Reusing the command ID must never repeat the input
 Revalidate the assignment after awaits, including before returning a frame.
 Record timings for discovery, connection, input, settling, capture and encoding;
 measure model waiting separately. Do not log screenshot contents or typed text.
+
+### Status of section 1 (2026-12-06)
+
+No speed figure is given here. The changes remove waits, process starts and
+screenshots; what that is worth on a phone has to be measured there.
+
+**Where one `device_act` spent its time in 1.0.43** (read from the code; line
+numbers are those of `a2ea4b2`):
+
+- Before the input, counted only in `total_ms`: device discovery with
+  `devicectl list devices` whenever the two-second inventory cache was stale,
+  which it is on every model-paced step (`backend/device_hub.py:376`, `:113`;
+  `backend/device_adapter.py:164`), and for every tap or swipe one more full
+  `devicectl device capture screenshot` just to compare dimensions
+  (`device_hub.py:379-388`).
+- `input_ms` (`device_hub.py:399-410`, `device_adapter.py:237`): a `zsh`
+  wrapper start with `xcode-select -p` (`bin/ipb:15`), then for a tap two
+  helper processes. The first only asks for the HID service id
+  (`bin/ipb:871`, `:498-500`) and waits a fixed 700 ms before it exits
+  (`bin/ipb:30`, `Sources/action_sender.m:1710-1713`). The second opens a new
+  service socket, sends the tap with its 80 + 250 + 100 ms gesture timing
+  (`action_sender.m:970-978`) and waits the same 700 ms. Keys use the same
+  two processes, Home one, typed text three (`bin/ipb:1108-1115`).
+- `capture_ms` (`device_hub.py:412-427`, `device_adapter.py:222-231`): one
+  `xcrun devicectl` process per screenshot, including bringing the device
+  tunnel up again when its lease of about ten seconds had lapsed
+  (`bin/ipb:286-303`), then the full-size PNG as base64 through HTTP and MCP
+  (`device_hub.py:346`).
+
+**Built**
+
+1. *Resident transport.* `packaging/device-control/ive-native/ive_hid_resident.m`
+   is an IVE-owned helper that includes the pinned `action_sender.m` unchanged
+   and keeps one process and one verified UniversalHID connection per device
+   and control lease. It answers line-delimited JSON requests, checks the
+   connection with a descriptor round trip before every send, replaces a kept
+   connection once before anything is sent, and has a watchdog per request,
+   an idle exit and a request budget. A connection is reused for eight
+   seconds after its last verified use, longer only while the tunnel is held. `backend/device_adapter.py` starts it
+   per lease, ends it on Stop, reassignment and idle, and never repeats a
+   request after the helper wrote its `dispatching` line. Every failure before
+   that line falls back to the unchanged one-shot wrapper for that action;
+   after three such fallbacks in a row, or one that hung, the lease stays on
+   the one-shot path. While the resident path is in use, one bounded
+   `devicectl device notification observe` process keeps the tunnel leased,
+   as the pinned wrapper does for its long sessions. The pinned `ipb` folder
+   is untouched, so an already prepared Mac keeps its helper; the IVE tools
+   are built in the background next to it and used only after a self-check.
+2. *Several actions per call.* `device_act` accepts `actions` (1 to 8) against
+   one `frame_id` and returns one screenshot. Lease, frame age, orientation
+   proof and the session's permission are checked again before every action;
+   the first failed, refused or uncertain action ends the call, and the result
+   lists each action as `submitted`, `not_sent`, `outcome_unknown` or
+   `not_run`. A single `action` keeps its 1.0.43 request shape and journal
+   identity. Journal records stay readable by 1.0.43.
+3. *Screen readiness.* After input the hub compares screenshots instead of
+   sleeping. `settle=auto` takes one screenshot and, after a resident input
+   only, one more if nothing changed yet; `settle=stable` compares
+   consecutive screenshots until two match or `settle_timeout_ms` is reached;
+   `settle=once` is the 1.0.43 behaviour. `screen_state` reports `unchanged`,
+   `changed`, `stable` or `timed_out`. An orientation proof (a portrait screenshot with the same
+   dimensions) now covers taps for two seconds, so quick consecutive taps in
+   one call share it. The first tap of a model-paced call still takes its own
+   orientation screenshot, because no transport here reports orientation.
+4. *Smaller frames.* `ive-native/ive_frame.m` (ImageIO, public frameworks only)
+   turns each screenshot into a JPEG with a long edge of at most 1280 pixels
+   and reports a digest of the decoded pixels and a coarse luminance grid for
+   the comparisons above. Coordinates stay fractions of the image, so nothing
+   has to be converted; `device_width`/`device_height` give the real size and
+   `image_detail=full` returns the original PNG.
+5. *Timings.* `timings_ms` now separates `discovery_ms`, `orientation_ms`,
+   `input_ms`, `pause_ms`, `capture_ms`, `encode_ms` and `total_ms`;
+   `captures` counts screenshots before and after input; each action reports
+   `input_ms`, its `transport`, the reason for a `fallback`, and the helper's
+   `connect_ms`, `probe_ms`, `send_ms` and `reconnected`.
+
+**Switches.** Per call: `transport=oneshot`, `image_detail=full`,
+`settle=once`. Per app start: `IVE_DEVICE_TRANSPORT=oneshot`,
+`IVE_DEVICE_TUNNEL_HOLD=off`, `IVE_DEVICE_FRAMES=full`. With the one-shot
+transport no helper and no tunnel observer run; with full frames the frame
+tool is not run. Both together are the 1.0.43 path for a single action.
+
+**Not proven without a phone**
+
+- That the resident helper's kept connection, its descriptor check and its
+  sends work against iOS 27 as the one-shot calls do. Locally it compiles,
+  links, passes its host-side self-check and rejects bad requests; a request
+  for a device id that does not exist is refused before anything is sent.
+- How a kept connection behaves when the tunnel lapses, and whether the
+  tunnel observer really keeps it leased on this macOS and Xcode. The helper
+  bounds the check of a kept connection to three seconds and the adapter then
+  stops trusting kept connections for that lease, but the timing is unknown.
+- Whether screenshots taken right after a resident input catch animations
+  mid-way more often than before, now that the two fixed 700 ms waits are
+  gone. `pause_ms` (default 400 between batched actions) and `settle=stable`
+  exist for this and need tuning on real screens.
+- Whether two screenshots of an unchanged screen have identical decoded
+  pixels (the status bar clock aside), which `unchanged` relies on.
+- Whether the downscaled JPEG is detailed enough for small text in the
+  owner's apps.
+
+**Not built**
+
+- Resident capture: every screenshot still starts one `devicectl` process.
+- Orientation without a screenshot. `devicectl device info displays --stream`
+  looks like a source, but its output could not be inspected without a device.
+- Discovery still runs once per model-paced call.
 
 ## 2. Execute known steps locally
 
@@ -203,6 +316,9 @@ Keep the existing product templates accurate until the corresponding API ships.
    repeated command IDs. Benchmark real Claude and Codex device loops.
 2. Resident transport and guarded sequences, after native reconnection and
    cancellation tests. Keep unsupported transport capabilities explicit.
+   The resident transport and unguarded batches exist (see "Status of section
+   1"); the reconnection and cancellation behaviour is tested against a
+   scripted helper only and still needs the real-phone run.
 3. Folder photo source, incremental similarity analysis and review UI. Test
    transformed copies, unrelated lookalikes, bursts, crops, orientation,
    HEIC/JPEG, RAW/Live Photo associations, unreadable files and edited files.
