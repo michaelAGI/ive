@@ -693,11 +693,13 @@ def codex_conversation(proc: Proc, folders: "str | Iterable[str]", codex_home: P
     one. And a conversation that is another Codex's (or IVE's) by these rules
     but was resumed in this window with /resume is not seen here: an idle
     window then continues its own older conversation (the other one stays in
-    Codex's list), and a working one is held back by its terminal being drawn
-    to (see _not_while_drawing), not by this function.
+    Codex's list). A working one is not ended on that guess: see `working`.
 
-    `working` is true while a conversation that may be this window's, or a
-    helper one of them spawned, is in the middle of a turn.
+    `working` is true while any conversation of these folders that was written
+    to since this Codex started, or a helper one of them spawned, is in the
+    middle of a turn. That includes one that is another Codex's or IVE's by
+    the rules above, because this window may be the one that shows it. The
+    price: an idle window does not move while a neighbour in its folder works.
     """
     folders = [folders] if isinstance(folders, str) else list(folders)
     claimed = set(claimed)
@@ -749,9 +751,13 @@ def codex_conversation(proc: Proc, folders: "str | Iterable[str]", codex_home: P
     candidates = [*mine, *unknown, *([named_rollout] if named_rollout else [])]
     if resumed and not named:
         candidates += others              # it picked one from Codex's list: any of them
+    # Whose a conversation is can be mistaken (see above), and ending the wrong
+    # window would cut a turn off: for "is it working", every conversation of
+    # these folders counts, also another Codex's and one a session in IVE holds.
+    watched = candidates if resumed and not named else [*candidates, *others]
     # A conversation waits for the helpers it spawned: their turns count too,
     # also behind a helper that has itself been quiet since before this Codex started.
-    family, queue = list(candidates), [rollout.id for rollout in candidates if rollout.id]
+    family, queue = list(watched), [rollout.id for rollout in watched if rollout.id]
     while queue:
         for child in children.pop(queue.pop(), ()):
             queue.append(child.id)
@@ -764,7 +770,7 @@ def codex_conversation(proc: Proc, folders: "str | Iterable[str]", codex_home: P
         if not resumed and len(mine) == 1:
             return "certain", mine[0].id, working
         if not resumed and not mine:
-            return "fresh", None, False
+            return "fresh", None, working
     return "choose", None, working
 
 

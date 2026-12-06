@@ -256,6 +256,56 @@ class DetectionTests(unittest.TestCase):
         [terminal] = self.listed(window + [other_shell, other, named], cwds, claimed={stray})
         self.assertEqual((terminal.choose, terminal.session_id), (False, CODEX_ID))
 
+    def test_no_codex_moves_while_a_conversation_of_its_folder_is_in_a_turn(self):
+        started = time.time() - 600
+        mine = proc(410, 201, "codex", pgid=410, started=started, args=("codex",))
+        window = terminal_window("ttys012", 201, foreground=[mine])
+        other_shell = proc(899, 898, "-zsh", "ttys030", tpgid=900)
+        other = proc(900, 899, "codex", "ttys030", pgid=900, started=started + 200, args=("codex",))
+        named = proc(910, 899, "codex", "ttys031", pgid=910, started=started - 900,
+                     args=("codex", "resume", "88888888-8888-4888-8888-888888888888"))
+        rows = window + [other_shell, other, named]
+        cwds = {201: self.project, 900: self.project, 910: self.project}
+        held = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        own = self.rollout(CODEX_ID, started + 2)                                          # begun with this window
+        theirs = self.rollout("99999999-9999-4999-8999-999999999999", started + 201)      # begun with the other one
+        resumed = self.rollout("88888888-8888-4888-8888-888888888888", started - 5000)    # named by the third
+        in_ive = self.rollout(held, started + 400)                                         # held by a session running in IVE
+        far = self.rollout("22222222-2222-4222-8222-222222222222", started + 300, cwd="/elsewhere")
+
+        def seen():
+            [terminal] = [t for t in self.listed(rows, cwds, claimed={held}) if t.tty == "ttys012"]
+            return terminal
+
+        self.assertEqual((seen().movable, seen().command), (True, f"codex resume {CODEX_ID}"))
+        # By the rules each of these is another Codex's (or IVE's) conversation, and the rules can be mistaken
+        # (a /new in this window right after the other one started): while one of them is in a turn, this
+        # window may be the one working in it, and is not ended.
+        for path in (theirs, resumed, in_ive):
+            self.turn(path, "task_started")
+            terminal = seen()
+            self.assertEqual((terminal.movable, terminal.working, terminal.command, terminal.reason),
+                             (False, True, None, "Codex is still working"), path.name)
+            self.assertEqual(th.refusal(terminal, again="bring it in"), "Codex is still working. Try again when it is done.")
+            self.turn(path, "task_complete")
+            self.assertTrue(seen().movable, path.name)
+        # A helper one of them spawned counts like its own turn.
+        helper = self.rollout("41414141-4141-4141-8141-414141414141", started + 250, cwd="/elsewhere",
+                              parent_thread_id="99999999-9999-4999-8999-999999999999")
+        self.turn(helper, "task_started")
+        self.assertFalse(seen().movable)
+        self.turn(helper, "task_complete")
+        # A window nobody typed into is not offered as a fresh Codex either.
+        own.unlink()
+        self.assertEqual((seen().movable, seen().command), (True, "codex"))
+        self.turn(theirs, "task_started", turn_id="t2")
+        self.assertEqual((seen().movable, seen().working, seen().reason), (False, True, "Codex may still be working here"))
+        self.turn(theirs, "task_complete", turn_id="t2")
+        self.assertEqual((seen().movable, seen().command), (True, "codex"))
+        # A conversation of another folder is nobody's here.
+        self.turn(far, "task_started")
+        self.assertTrue(seen().movable, seen().reason)
+
     def test_a_long_turn_still_counts_as_working(self):
         started = time.time() - 900
         codex = proc(410, 201, "codex", pgid=410, started=started, args=("codex",))
