@@ -8801,13 +8801,17 @@ async def _finish_arrival(session_id: str, entry: dict, *, patience: float = 30.
             # A plain shell, or an agent that still runs outside (the move never happened).
             _terminal_handoff.forget_arrival(folder, session_id)
             return
+        where = str(current.get("cwd") or "")
         if await asyncio.to_thread(_terminal_handoff.runs_already, command):
             # A tab left over from an interrupted move, and the conversation was
-            # continued by hand meanwhile: it is not opened a second time.
+            # continued by hand meanwhile: it is not opened a second time. The tab
+            # says how to, so that its empty shell is not left unexplained.
             _terminal_handoff.forget_arrival(folder, session_id)
+            line = await asyncio.to_thread(_terminal_handoff.in_folder, command, where, pty_mgr.get_pid(session_id))
+            await broadcast({"type": "terminal_move_notice", "session_id": session_id, "reason": "by_hand",
+                             "command": line or command})
             logger.info("Pulled-in terminal %s: its conversation already runs elsewhere", session_id[:8])
             return
-        where = str(current.get("cwd") or "")
         if await asyncio.to_thread(_terminal_handoff.may_run_already, command, where, current.get("at")):
             # A Codex opened since may show this conversation (`codex resume` and a pick): the
             # tab does not open it a second time by itself, it says how to.
@@ -8851,8 +8855,24 @@ async def _finish_arrival(session_id: str, entry: dict, *, patience: float = 30.
         if pty_mgr.write(session_id, (line + "\r").encode("utf-8")):
             _terminal_handoff.forget_arrival(folder, session_id)
             logger.info("Pulled-in terminal %s continues its agent", session_id[:8])
+        else:
+            # The terminal did not take the command. The record stays for the tab's
+            # next shell; until then the command is shown.
+            await broadcast({"type": "terminal_move_notice", "session_id": session_id, "reason": "by_hand",
+                             "command": line})
+            logger.warning("Pulled-in terminal %s did not take its command", session_id[:8])
     except Exception as exc:
         logger.warning("Continuing pulled-in terminal %s failed: %s", session_id[:8], exc)
+        if command:
+            # Nothing was typed (the process table did not answer, say). The record stays
+            # for the tab's next shell; until then the command is shown.
+            try:
+                line = await asyncio.to_thread(_terminal_handoff.in_folder, command, str(current.get("cwd") or ""),
+                                               pty_mgr.get_pid(session_id))
+                await broadcast({"type": "terminal_move_notice", "session_id": session_id, "reason": "by_hand",
+                                 "command": line or command})
+            except Exception:
+                logger.exception("Pulled-in terminal %s could not say how to continue", session_id[:8])
     finally:
         _arrivals_running.discard(session_id)
 
@@ -9031,6 +9051,13 @@ async def _adopt_outside_terminal(request: web.Request, terminal_id: str) -> web
         return web.json_response({"error": error}, status=status)
 
     try:
+        # The tab is in the sidebar already and its shell can start any moment: where
+        # it continues is noted before anything else, so that a shell started from
+        # now on waits for the move and then continues the agent (see _finish_arrival).
+        try:
+            await asyncio.to_thread(_handoff.remember_arrival, folder, session["id"], terminal)
+        except Exception as exc:
+            return await called_off(f"{exc}. It stays in {terminal.app}.")
         # Making the tab took a moment: what the terminal does is looked at again right
         # before it ends (a turn may have been started in it meanwhile).
         terminals = await asyncio.to_thread(_handoff.list_terminals, exclude_under=(os.getpid(),), claimed=claimed)

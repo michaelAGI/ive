@@ -634,6 +634,42 @@ class DetectionTests(unittest.TestCase):
             [terminal] = self.listed(rows, {201: self.project})
             self.assertEqual((terminal.kind, terminal.movable), ("shell", True), args)
 
+    def test_a_shell_started_with_a_file_to_read_or_a_named_option_is_at_its_prompt(self):
+        def window(path, args, foreground=None):
+            rows = terminal_window("ttys012", 201, foreground=foreground)
+            rows[2] = th.Proc(**{**rows[2].__dict__, "path": path})
+            return FakeSystem(rows, {201: self.project}, self.home, args={201: args, **{p.pid: p.args for p in foreground or ()}})
+
+        integration = "/Applications/Editor.app/Contents/Resources/shellIntegration-bash.sh"
+        prompts = (("/bin/bash", ("/bin/bash", "--init-file", integration)),         # an editor's terminal
+                   ("/bin/bash", ("bash", "--rcfile", "/x/project.bashrc", "-i")),
+                   ("-zsh", ("zsh", "-o", "vi")), ("/bin/bash", ("bash", "-lo", "vi")), ("/bin/sh", ("sh", "-o", "vi", "-i")),
+                   ("/opt/homebrew/bin/fish", ("fish", "--init-command", "source integration.fish")),
+                   ("/opt/homebrew/bin/fish", ("fish", "-l", "-C", "source integration.fish")))
+        # What follows such an option is its value, not a script: the shell waits at its prompt.
+        for path, args in prompts:
+            [terminal] = th.list_terminals(window(path, args))
+            self.assertEqual((terminal.kind, terminal.movable, terminal.reason), ("shell", True, ""), args)
+        # So an agent that sits idle in such a terminal moves too.
+        claude = proc(310, 201, "claude", pgid=310, args=("claude",))
+        self.claude_session(310)
+        for path, args in prompts:
+            [terminal] = th.list_terminals(window(path, args, foreground=[claude]))
+            self.assertEqual((terminal.kind, terminal.movable, terminal.reason), ("claude", True, ""), args)
+        # Behind the value, a script or a command is still what the shell was started for.
+        for path, args in (("/bin/bash", ("bash", "--init-file", integration, "job.sh")),
+                           ("/bin/bash", ("bash", "--rcfile", "/x/rc", "-c", "make")),
+                           ("-zsh", ("zsh", "-o", "vi", "job.zsh")), ("/bin/bash", ("bash", "-o", "vi", "-c", "make")),
+                           ("/bin/bash", ("bash", "-co", "vi", "make")),
+                           ("/bin/bash", ("bash", "-C", "job.sh")),                  # bash's -C takes no value
+                           ("/opt/homebrew/bin/fish", ("fish", "-C", "source integration.fish", "job.fish")),
+                           ("/opt/homebrew/bin/fish", ("fish", "--init-command", "source x.fish", "-c", "make")),
+                           ("/opt/homebrew/bin/fish", ("fish", "--command", "make"))):
+            [terminal] = th.list_terminals(window(path, args))
+            name = os.path.basename(path).lstrip("-")
+            self.assertEqual((terminal.kind, terminal.movable, terminal.reason),
+                             ("busy", False, f"{name} is running a script here"), args)
+
     def test_odd_files_and_a_process_table_that_cannot_be_read(self):
         started = time.time() - 60
         codex = proc(410, 201, "codex", pgid=410, started=started, args=("codex",))
@@ -1006,6 +1042,19 @@ class DetectionTests(unittest.TestCase):
         node = proc(310, 201, "node", pgid=310, args=("node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"))
         self.assertEqual(th.agent_kind(node), "codex")
 
+    def test_codex_subcommands_its_help_does_not_list_are_programs_too(self):
+        # Codex dispatches these although `codex --help` hides them: its proxy, its policy check, and
+        # the other name of `cloud`. None of them shows a conversation.
+        for args in (("codex", "responses-api-proxy", "--port", "8080"), ("codex", "execpolicy", "check", "rm"),
+                     ("codex", "cloud-tasks"), ("codex", "-m", "o5", "cloud-tasks")):
+            self.assertIsNone(th.agent_kind(proc(310, 201, "codex", args=args)), args)
+            agent = proc(310, 201, "codex", pgid=310, started=time.time() - 60, args=args)
+            [terminal] = self.listed(terminal_window("ttys011", 201, foreground=[agent]), {201: self.project})
+            self.assertEqual((terminal.kind, terminal.movable, terminal.command, terminal.reason),
+                             ("busy", False, None, "codex is running here"), args)
+        # Inside a prompt of several words the same word is only text.
+        self.assertEqual(th.agent_kind(proc(310, 201, "codex", args=("codex", "what does execpolicy do"))), "codex")
+
     def test_a_claude_session_file_must_belong_to_this_very_process(self):
         claude = proc(310, 201, "claude", pgid=310, started=NOW - 60, args=("claude",))
         folder = self.home / ".claude" / "sessions"
@@ -1286,6 +1335,48 @@ class CommandFileTests(unittest.TestCase):
             self.assertFalse(path.exists())
             # Nothing is left behind, also not when the agent ends much later.
             time.sleep(3.2)
+            self.assertEqual(sorted(item.name for item in folder.iterdir()), [])
+
+    def test_a_report_that_does_not_say_what_runs_there_is_no_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "handoff"
+
+            def reported(text, *, unreadable=False, **wait):
+                path = th.command_file(folder, tmp, "sleep 3", "x")
+                th.ack_file(path).write_text(text)
+                if unreadable:
+                    th.ack_file(path).chmod(0)
+                begun = time.monotonic()
+                answer = th.await_start(path, **{"has_command": True, "wait": 5, "settle": 0.5, **wait})
+                took = time.monotonic() - begun
+                self.assertFalse(th.ack_file(path).exists())
+                path.unlink()
+                return answer, took
+
+            # A report that names the process running the file, and that process is there: started.
+            # That takes the settle time and no longer; a plain shell is confirmed at once.
+            answer, took = reported(f"started {os.getpid()}\n")
+            self.assertIsNone(answer)
+            self.assertLess(took, 0.5 + 1)
+            answer, took = reported(f"started {os.getpid()}\n", has_command=False)
+            self.assertIsNone(answer)
+            self.assertLess(took, 1)
+            # A report that is empty or names no process says nothing about a start, and neither does
+            # one that cannot be read: the session does not leave IVE on it.
+            for text in ("", "started\n", "started \n", "\x00\x00"):
+                self.assertEqual(reported(text)[0], "not started", repr(text))
+                self.assertEqual(reported(text, has_command=False)[0], "not started", repr(text))
+            if os.geteuid():                                  # root reads it all the same
+                self.assertEqual(reported(f"started {os.getpid()}\n", unreadable=True)[0], "not started")
+            # The folder could not be opened, and the first reading found nothing yet.
+            path = th.command_file(folder, tmp, "sleep 3", "x")
+            ack = th.ack_file(path)
+            ack.write_text("")
+            later = threading.Timer(0.3, ack.write_text, ("failed\n",))
+            later.start()
+            self.addCleanup(later.cancel)
+            self.assertEqual(th.await_start(path, has_command=True, wait=5, settle=1.5), "folder")
+            path.unlink()
             self.assertEqual(sorted(item.name for item in folder.iterdir()), [])
 
     def test_where_a_pulled_in_terminal_continues_is_kept_until_it_did(self):
@@ -1675,6 +1766,69 @@ class RouteTests(tqs.QuickStartTests):
             self.assertEqual((response.status, tqs.payload(response)["error"]), (status, error))
         self.assertEqual(self.ended, [])
         self.assertEqual((await (await self.db.execute("SELECT COUNT(*) FROM sessions")).fetchone())[0], 0)
+
+    async def test_a_tab_opened_while_its_terminal_is_looked_at_again_still_continues_the_agent(self):
+        command = f"claude --resume {CLAUDE_ID}"
+        folder = self.root / "web"
+        folder.mkdir()
+        idle = self.outside_terminal(str(folder), agent_pid=777, vetted={777: 123.0})
+        self.outside = [idle]
+        outside = {"runs": True, "later": None}             # the agent outside, until the move ends it
+        self.handoff.end_outside = lambda terminal: outside.update(runs=False) or True
+        self.pty.start_session = AsyncMock()
+        self.pty.get_pid = lambda sid: None
+        for name, fake in (("_alive", lambda pid, started=None: outside["runs"]), ("runs_already", lambda command: False)):
+            p = patch.object(th, name, fake); p.start(); self.addCleanup(p.stop)
+        p = patch.dict(os.environ, {"SHELL": "/bin/sh"}); p.start(); self.addCleanup(p.stop)
+        # The start of a tab's shell and the worker that continues its agent, on the same fakes as the routes.
+        shells = tqs.server_objects(
+            "_start_shell_pty", "_finish_arrival", "_handoff_dir", os=os, time=time, pty_mgr=self.pty,
+            broadcast=self.broadcast, _arrivals_running=self.arrivals_running, _terminal_identity_env=lambda sid: {},
+            capture_proc=SimpleNamespace(clear_buffer=lambda sid: None, get_buffer=lambda sid, lines: "max@mac web % "),
+            _session_cli_type_cache={}, _pty_start_time={}, mark_pty_started=lambda sid, mode: None,
+            _mark_session_pty_started=AsyncMock())
+        loop = asyncio.get_running_loop()
+        opened = []
+
+        async def open_tab():
+            # The new tab is in the sidebar as soon as it exists: a click on it starts its shell.
+            sid = [call.args[0]["session"]["id"] for call in self.broadcast.await_args_list
+                   if call.args[0].get("type") == "session_created"][-1]
+            await shells._start_shell_pty(sid, {"workspace_path": str(self.root)})
+            await asyncio.sleep(0.5)
+            # Where the shell started, and what was typed into it while the agent outside still ran.
+            opened.append((self.pty.start_session.await_args[0][1], list(self.written)))
+
+        def look(exclude_under=(), claimed=()):
+            self.listings += 1
+            if self.listings == 2:                         # right while the terminal outside is looked at again
+                asyncio.run_coroutine_threadsafe(open_tab(), loop).result(10)
+                return list(self.outside if outside["later"] is None else outside["later"])
+            return list(self.outside)
+
+        self.handoff.list_terminals = look
+        response = await self.routes.adopt_outside_terminal(tqs.FakeRequest({"id": "ttys010:201"}))
+        self.assertEqual(response.status, 201, response.text)
+        sid = tqs.payload(response)["session"]["id"]
+        # The shell started in the terminal's folder and waited for the move; then the agent continued, once.
+        self.assertEqual(opened, [(str(folder), [])])
+        for _ in range(50):
+            if self.written:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(self.written, [(sid, f"cd -- {shlex.quote(str(folder))} && {command}\r".encode())])
+        self.assertIsNone(th.arrival(self.data / "handoff", sid))
+        self.assertEqual(self.arrivals_running, set())
+        # A move called off by that second look leaves nothing behind for the shell that waited.
+        self.written.clear(); opened.clear()
+        self.listings, outside["runs"] = 0, True
+        outside["later"] = [self.outside_terminal(str(folder), agent_pid=777, movable=False, working=True,
+                                                  command=None, reason="Claude Code is still working")]
+        response = await self.routes.adopt_outside_terminal(tqs.FakeRequest({"id": "ttys010:201"}))
+        self.assertEqual(response.status, 409, response.text)
+        await asyncio.sleep(0.5)
+        self.assertEqual((opened, self.written, self.arrivals_running), ([(str(folder), [])], [], set()))
+        self.assertIsNone(th.arrival(self.data / "handoff", self.deleted[-1]))
 
     async def test_a_terminal_still_on_its_way_in_is_not_handed_out(self):
         sid = await self.shell_session()

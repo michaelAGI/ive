@@ -422,6 +422,90 @@ class ShellStartTests(unittest.IsolatedAsyncioTestCase):
         broadcast.assert_awaited_with({"session_id": "s1", "type": "status", "status": "idle",
                                       "agentState": "idle", "terminal_activity": "idle", "pty_alive": True})
 
+    async def test_a_pulled_in_terminal_that_is_not_continued_says_how_to(self):
+        import terminal_handoff
+        typed = []
+        takes = {"input": True}                       # whether the terminal takes what is typed into it
+        pty = SimpleNamespace(is_alive=lambda sid: True, get_pid=lambda sid: None,
+                              get_shell_activity=lambda sid: "idle", input_count=lambda sid: 0,
+                              write=lambda sid, data: takes["input"] and (typed.append((sid, data)) or True))
+        handoff = Path(self.enterContext(tempfile.TemporaryDirectory())) / "handoff"
+        moved = self.enterContext(tempfile.TemporaryDirectory())
+        broadcast = AsyncMock()
+        running = set()
+        server = server_objects(
+            "_finish_arrival", time=time, pty_mgr=pty, broadcast=broadcast, _handoff_dir=lambda: handoff,
+            _arrivals_running=running,
+            capture_proc=SimpleNamespace(get_buffer=lambda sid, lines: "max@mac shop % "))
+        command = "claude --resume 0a1b2c3d-1111-4222-8333-444455556666"
+        shown = f"cd -- {shlex.quote(moved)} && {command}"
+        terminal = terminal_handoff.Terminal(id="ttys010:201", tty="ttys010", shell_pid=201, app="Terminal", cwd=moved,
+                                             kind="claude", movable=True, agent_pid=None, command=command)
+        open_elsewhere = {"answer": False}
+
+        def runs_already(resume):
+            if isinstance(open_elsewhere["answer"], Exception):
+                raise open_elsewhere["answer"]
+            return open_elsewhere["answer"]
+
+        self.enterContext(patch.object(terminal_handoff, "runs_already", runs_already))
+
+        async def arrive(**changes):
+            terminal_handoff.remember_arrival(handoff, "s1", terminal)
+            terminal_handoff.confirm_arrival(handoff, "s1")
+            broadcast.reset_mock()
+            running.add("s1")
+            patches = [patch.object(terminal_handoff, name, fake) for name, fake in changes.items()]
+            for patched in patches:
+                patched.start()
+            try:
+                await server._finish_arrival("s1", terminal_handoff.arrival(handoff, "s1"), prompt_wait=3)
+            finally:
+                for patched in patches:
+                    patched.stop()
+            self.assertEqual(running, set())
+            return terminal_handoff.arrival(handoff, "s1")
+
+        notice = {"type": "terminal_move_notice", "session_id": "s1", "reason": "by_hand", "command": shown}
+        # The conversation is open somewhere already: the tab does not open it a second time, and now
+        # says so instead of staying an empty shell without a word.
+        open_elsewhere["answer"] = True
+        self.assertIsNone(await arrive())
+        broadcast.assert_awaited_once_with(notice)
+        # Whether it is open somewhere cannot be told (the process table does not answer): nothing is
+        # typed on a guess, the command is shown, and the next shell of the tab tries again.
+        for failure in (subprocess.TimeoutExpired("ps", 5), OSError("ps cannot be started")):
+            open_elsewhere["answer"] = failure
+            self.assertEqual((await arrive())["command"], command)
+            broadcast.assert_awaited_once_with(notice)
+        open_elsewhere["answer"] = False
+
+        def unreadable(resume, folder, since):
+            raise subprocess.TimeoutExpired("ps", 5)
+
+        self.assertEqual((await arrive(may_run_already=unreadable))["command"], command)
+        broadcast.assert_awaited_once_with(notice)
+        # The terminal does not take the command (its input queue is full): it is shown as well.
+        takes["input"] = False
+        self.assertEqual((await arrive())["command"], command)
+        broadcast.assert_awaited_once_with(notice)
+        takes["input"] = True
+        self.assertEqual(typed, [])
+        # Nothing to continue, nothing to say: a failure before the command is known, a plain shell.
+        def broken(entry):
+            raise ValueError("no record")
+
+        await arrive(arrival_command=broken)
+        broadcast.assert_not_awaited()
+        terminal.command = None
+        self.assertIsNone(await arrive())
+        broadcast.assert_not_awaited()
+        # And where nothing stands in the way, the command is typed and nothing is said.
+        terminal.command = command
+        self.assertIsNone(await arrive())
+        broadcast.assert_not_awaited()
+        self.assertEqual(typed, [("s1", (shown + "\r").encode())])
+
 
 if __name__ == "__main__":
     unittest.main()

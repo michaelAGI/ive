@@ -416,7 +416,9 @@ _NO_CONVERSATION = {
     "claude": _ONE_SHOT_COMMANDS["claude"] | {"agents", "attach", "auth", "auto-mode", "gateway", "import", "logs",
                                               "plugins", "purge", "respawn", "rm", "stop", "kill"},
     "codex": _ONE_SHOT_COMMANDS["codex"] | {"agents", "plugin", "remote-control", "app", "queue", "archive", "delete",
-                                            "unarchive", "migrate-rollouts", "migrate-nfs-db", "exec-server", "help"},
+                                            "unarchive", "migrate-rollouts", "migrate-nfs-db", "exec-server", "help",
+                                            # dispatched, though `codex --help` does not list them
+                                            "execpolicy", "responses-api-proxy", "cloud-tasks"},
 }
 CODEX_COMMANDS = _NO_CONVERSATION["codex"] | {"resume", "fork"}
 
@@ -977,17 +979,26 @@ _IVE_WRAPPER = re.compile(r"ive-handoff-[0-9a-f]{12}\.command")
 
 
 def _interactive_shell(proc: Proc, args: tuple[str, ...]) -> bool:
-    """A shell waiting at its prompt, not one running a script or `-c` command."""
+    """A shell waiting at its prompt, not one running a script or `-c` command.
+    An option that is followed by a value takes it along, so the value is not
+    mistaken for a script: the file bash reads as it starts (`--init-file`,
+    `--rcfile`: how editors start their terminals), a named option (`-o vi`),
+    and what fish runs before its first prompt (`-C`, `--init-command`)."""
     if proc.name not in SHELLS or not args:
         return False
-    for arg in args[1:]:
+    rest = iter(args[1:])
+    for arg in rest:
         if not arg.startswith("-") or arg == "--":
             return False                        # a script (or what follows `--`)
         if arg.startswith("--"):
-            if arg in ("--command", "--init-command"):
+            if arg == "--command":
                 return False
+            if arg in ("--init-file", "--rcfile", "--init-command"):
+                next(rest, None)
         elif "c" in arg[1:]:
             return False                        # -c, -lc, -ic …
+        elif arg.endswith("o") or (arg.endswith("C") and proc.name == "fish"):
+            next(rest, None)                    # -o vi, -lo vi; fish -C 'source …' (elsewhere -C takes no value)
     return True
 
 
@@ -1674,8 +1685,9 @@ def ack_file(path: Path) -> Path:
 def await_start(path: Path, *, has_command: bool, wait: float = 20.0, settle: float = 3.0) -> Optional[str]:
     """Wait until Terminal has run the command file. None when it started and,
     with a command, that command was still running `settle` seconds later;
-    otherwise what went wrong ("not started", "folder", "exited <status>", or
-    "closed" when the window was gone again)."""
+    otherwise what went wrong ("not started", also when its report does not
+    say what runs there, "folder", "exited <status>", or "closed" when the
+    window was gone again)."""
     ack = ack_file(path)
     deadline = time.monotonic() + wait
     while not ack.exists():
@@ -1700,17 +1712,21 @@ def await_start(path: Path, *, has_command: bool, wait: float = 20.0, settle: fl
             return ""
 
     try:
-        if report().startswith("failed"):
-            return "folder"
         until = time.monotonic() + (settle if has_command else 0)
         while True:
             text = report()
+            if text.startswith("failed"):
+                return "folder"
             ended = re.search(r"exited (\d+)", text)
             if ended:
                 return f"exited {ended.group(1)}"
             if time.monotonic() >= until:
                 runner = re.search(r"started (\d+)", text)
-                if runner and not _alive(int(runner.group(1))):
+                if not runner:
+                    # Empty, unreadable or without the process that runs there: it says
+                    # nothing about a start, and the session does not leave IVE on it.
+                    return "not started"
+                if not _alive(int(runner.group(1))):
                     return "closed"                   # the window was closed before anything ran in it
                 return None
             time.sleep(0.1)
