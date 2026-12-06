@@ -207,7 +207,9 @@ class IndependentDispatchTests(unittest.IsolatedAsyncioTestCase):
         deletion = load_functions("server.py", {"delete_session"}, web=web, get_db=database.get_db,
                                   _resolve_caller=AsyncMock(return_value=None), _session_visible_to_request=lambda *args: True,
                                   _stop_session_expected=AsyncMock(), broadcast=AsyncMock(),
-                                  bus=SimpleNamespace(emit=AsyncMock()), CommanderEvent=SimpleNamespace(SESSION_DELETED="deleted"))
+                                  bus=SimpleNamespace(emit=AsyncMock()), CommanderEvent=SimpleNamespace(SESSION_DELETED="deleted"),
+                                  _arriving=set(), _handoff=SimpleNamespace(forget_arrival=lambda *_: None),
+                                  _handoff_dir=lambda: Path("/nonexistent"))
         self.assertEqual((await deletion["delete_session"](SimpleNamespace(match_info={"id": review_id}))).status, 200)
         self.assertTrue((worktree/"pricing.py").is_file())
         self.assertIsNotNone(await (await self.db.execute("SELECT id FROM sessions WHERE id='worker'")).fetchone())

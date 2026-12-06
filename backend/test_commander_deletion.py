@@ -82,6 +82,8 @@ class CommanderDeletionTests(unittest.IsolatedAsyncioTestCase):
             _permission_mode_error=lambda *_: None,
             _inactive_cli_response=lambda _: web.json_response({"error": "inactive"}, status=400),
             pty_mgr=SimpleNamespace(is_alive=lambda _: False),
+            _arriving=set(),                    # no terminal is on its way in
+            _handoff=SimpleNamespace(forget_arrival=lambda *_: None), _handoff_dir=lambda: Path("/nonexistent"),
         )
         exec(compile(selected, "server.py", "exec"), namespace)
         return SimpleNamespace(**namespace)
