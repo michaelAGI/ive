@@ -71,11 +71,17 @@ def register(app, *, data_dir, get_session, local_owner):
                         raise DeviceError("plan_mode", "Setup actions are unavailable in plan mode.", 403)
                     result = await hub.setup_action(sid, body.get("action", "check"), body.get("device_id"), body.get("wait_seconds", 0))
                 elif operation == "observe":
-                    result = await hub.observe(body.get("device_id"), sid)
+                    result = await hub.observe(body.get("device_id"), sid, body.get("image_detail"))
                 elif operation == "act":
                     if not sid or row.get("permission_mode") in {"plan", "read-only"}:
                         raise DeviceError("control_denied", "A controlling agent session is required.", 403)
-                    result = await hub.act(body.get("device_id"), sid, body)
+                    async def authorize():
+                        # The hub asks again before every further action of one call: plan mode,
+                        # an archived session or a withdrawn proof takes effect between actions.
+                        fresh = await caller(request)
+                        if not fresh or fresh.get("permission_mode") in {"plan", "read-only"}:
+                            raise DeviceError("control_denied", "A controlling agent session is required.", 403)
+                    result = await hub.act(body.get("device_id"), sid, body, authorize)
                 elif operation == "release":
                     hub.lease(body.get("device_id"), sid)
                     hub.revoke(body.get("device_id"))

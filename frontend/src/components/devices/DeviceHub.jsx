@@ -211,7 +211,7 @@ export default function DeviceHub({ onClose }) {
       </section>
       {showScreen && <aside className="device-hub-preview" aria-label="iPhone screen preview">
         <div className="device-hub-preview-top"><h3>Screen preview</h3>{frame && <button type="button" className="device-hub-link" onClick={() => setPreview(v => !v)}>{preview ? 'Pause' : 'Resume'}</button>}</div>
-        <div className="device-hub-screen">{frame ? <img src={`data:image/png;base64,${frame.image_base64}`} alt="Latest screenshot from the assigned iPhone" /> :
+        <div className="device-hub-screen">{frame ? <img src={`data:${frame.mime_type === 'image/jpeg' ? 'image/jpeg' : 'image/png'};base64,${frame.image_base64}`} alt="Latest screenshot from the assigned iPhone" /> :
           <div className="device-hub-screen-loading" role="status"><Loader2 size={20} className="device-hub-spin" /><span>Fetching screen…</span></div>}</div>
         {frame && <p className="device-hub-caption">Captured {new Date(frame.observed_at * 1000).toLocaleTimeString()}. {preview ? 'Updates every few seconds.' : 'Preview paused.'}</p>}
       </aside>}

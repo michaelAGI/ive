@@ -23,6 +23,18 @@ COMMAND_ID = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 LEASE_SECONDS = 3600
 FRAME_SECONDS = 45
 INVENTORY_SECONDS = 2
+MAX_ACTIONS = 8          # Hard cap on one device_act call.
+ORIENTATION_SECONDS = 2  # How long a portrait screenshot vouches for coordinates. 0: one before every tap or swipe.
+ACT_BUDGET_SECONDS = 30  # No further action starts after this much of one call, so the call ends within the MCP timeout.
+SETTLE_BUDGET_SECONDS = 45  # ... and no further readiness screenshot after this much.
+PAUSE_DEFAULT_MS = 400   # Between two actions of one call, so the second does not land in the first one's animation.
+PAUSE_MAX_MS = 2000
+SETTLE_DEFAULT_MS = 3000
+SETTLE_MAX_MS = 8000
+SETTLE_MAX_CAPTURES = 6
+PREVIEW_SECONDS = 3      # The owner preview reuses a screenshot this recent.
+STEADY_CELL_DELTA = 16   # Stability: a signature cell counts as moved above this luminance step,
+STEADY_CELLS = 6         # and up to this many of the 2048 cells may move (cursor blink, clock).
 
 
 def device_id(value):
@@ -55,6 +67,69 @@ def action_command(action, args):
     raise DeviceError("invalid_action", "Use tap, swipe, type_text, home or a supported key with the documented arguments.", 400)
 
 
+def action_steps(body):
+    """Validate the whole request before anything runs: [(name, command)], is_list."""
+    listed = body.get("actions")
+    if listed is None:
+        return [(body.get("action"), action_command(body.get("action"), body.get("arguments", {})))], False
+    if "action" in body or "arguments" in body:
+        raise DeviceError("invalid_action", "Send either one action with arguments or an actions list, not both.", 400)
+    if not isinstance(listed, list) or not 1 <= len(listed) <= MAX_ACTIONS:
+        raise DeviceError("invalid_action", f"actions must list 1 to {MAX_ACTIONS} actions.", 400)
+    steps = []
+    for item in listed:
+        if not isinstance(item, dict) or not set(item) <= {"action", "arguments"}:
+            raise DeviceError("invalid_action", "Each listed action needs action and arguments only.", 400)
+        steps.append((item.get("action"), action_command(item.get("action"), item.get("arguments", {}))))
+    return steps, True
+
+
+def bounded(body, key, default, high):
+    value = body.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= high:
+        raise DeviceError("invalid_action", f"{key} must be between 0 and {high}.", 400)
+    return value
+
+
+def choice(body, key, default, allowed):
+    value = body.get(key, default)
+    if value not in allowed:
+        raise DeviceError("invalid_action", f"{key} must be one of: {', '.join(allowed)}.", 400)
+    return value
+
+
+def frame_tool_off():
+    """IVE_DEVICE_FRAMES=full: the frame path of 1.0.43, original PNGs compared by their bytes."""
+    return os.environ.get("IVE_DEVICE_FRAMES", "").strip().lower() == "full"
+
+
+def default_detail():
+    return "full" if frame_tool_off() else "standard"
+
+
+def same_pixels(a, b):
+    """Strict: did anything on screen differ? Pixel digests when both exist, else the PNG bytes."""
+    if a.get("digest") and b.get("digest"):
+        return a["digest"] == b["digest"]
+    return a["sha256"] == b["sha256"]
+
+
+def steady(a, b):
+    """Tolerant: is the screen at rest between two screenshots, ignoring a blinking cursor or the clock?"""
+    one, two = a.get("signature"), b.get("signature")
+    if one and two and len(one) == len(two):
+        return sum(abs(x - y) > STEADY_CELL_DELTA for x, y in zip(one, two)) <= STEADY_CELLS
+    return same_pixels(a, b)
+
+
+def public_result(record):
+    """Journal record → tool result. `partial` is derived so the stored states stay the 1.0.43 set."""
+    result = {k: v for k, v in record.items() if k != "digest"}
+    if record["state"] == "submitted" and record.get("completed", 1) < record.get("requested", 1):
+        result["state"] = "partial"
+    return result
+
+
 class DeviceHub:
     def __init__(self, data_dir, adapter=None, clock=time.time):
         self.root = Path(data_dir) / "device-hub"
@@ -62,6 +137,7 @@ class DeviceHub:
         self.clock = clock
         self.assignments = {}
         self.frames = {}
+        self.previews = {}  # Last returned screenshot per device, for the owner preview only.
         self.locks = {}
         self.setup = None
         self.setup_task = None
@@ -84,6 +160,10 @@ class DeviceHub:
                     raise ValueError("Invalid input record")
                 if value["state"] == "running":
                     value["state"] = "outcome_unknown"
+                # A batch interrupted by a restart: the action in flight is unknown, later ones never ran.
+                for step in value.get("actions") or []:
+                    if isinstance(step, dict) and step.get("state") == "running":
+                        step["state"] = "outcome_unknown"
                 self.results[key] = value
         except FileNotFoundError:
             pass
@@ -153,11 +233,16 @@ class DeviceHub:
                  "expires_at": self.clock() + LEASE_SECONDS}
         self.assignments[identifier] = grant
         self.frames.pop(identifier, None)
+        self.previews.pop(identifier, None)
+        if current:
+            # A new lease is a new generation: work started under the old one ends here.
+            self.adapter.cancel(identifier)
         return grant
 
     def revoke(self, identifier):
         self.assignments.pop(identifier, None)
         self.frames.pop(identifier, None)
+        self.previews.pop(identifier, None)
         self.adapter.cancel(identifier)
         self.invalidate_inventory()
         if self.setup and self.setup.get("device_id") == identifier and self.setup.get("state") == "ready":
@@ -315,19 +400,88 @@ class DeviceHub:
                          "Read-only exact SHA-256 duplicates; no iPhone filesystem access, deletion, models or network. "
                          "Never point it at the Photos library. Similar images require separate review."}}
 
-    async def observe(self, identifier, session_id=None):
+    def current(self, identifier, grant, message="Control was stopped."):
+        if self.assignments.get(identifier) is not grant or grant["expires_at"] <= self.clock():
+            raise DeviceError("control_stopped", message, 403)
+
+    async def observe(self, identifier, session_id=None, detail=None):
+        started = time.perf_counter()
         grant = self.lease(identifier, session_id)
-        async with self.locks.setdefault(identifier, asyncio.Lock()):
+        detail = choice({"image_detail": detail} if detail is not None else {}, "image_detail", default_detail(), ("standard", "full"))
+        lock = self.locks.setdefault(identifier, asyncio.Lock())
+        if session_id is None:
+            # The owner preview never queues behind the agent or costs it a screenshot.
+            shown = self.previews.get(identifier)
+            if shown and shown["lease_id"] == grant["lease_id"] and (
+                    lock.locked() or 0 <= self.clock() - shown["observed_at"] < PREVIEW_SECONDS):
+                return {**shown, "frame_id": secrets.token_hex(16), "cached": True}
+        async with lock:
+            timings = {}
+            checked = time.perf_counter()
             device = await self.find(identifier)
             self.validate_device(device)
-            return await self.capture_frame(identifier, session_id, grant)
+            timings["discovery_ms"] = round((time.perf_counter() - checked) * 1000, 1)
+            frame = await self.capture_frame(identifier, session_id, grant, detail, timings)
+            timings["total_ms"] = round((time.perf_counter() - started) * 1000, 1)
+            frame["timings_ms"] = timings
+            return frame
 
-    async def capture_frame(self, identifier, session_id, grant):
-        """Capture while the caller holds the device lock; never rediscover mid-step."""
-        if self.assignments.get(identifier) is not grant or grant["expires_at"] <= self.clock():
-            raise DeviceError("control_stopped", "Control was stopped.", 403)
+    async def shoot(self, identifier, timings, phase="capture_ms"):
+        """One device screenshot while the caller holds the device lock."""
+        began = time.perf_counter()
         try:
             image, width, height = await self.adapter.observe(identifier, identifier)
+        finally:
+            timings[phase] = round(timings.get(phase, 0) + (time.perf_counter() - began) * 1000, 1)
+        return {"image": image, "width": width, "height": height, "at": self.clock(),
+                "sha256": hashlib.sha256(image).hexdigest()}
+
+    async def digest(self, shot, timings, write=False):
+        """Add the pixel digest and signature, and with `write` the downscaled frame, when the adapter can."""
+        if "digest" in shot and (not write or "encoded" in shot):
+            return shot
+        encode = None if frame_tool_off() else getattr(self.adapter, "encode_frame", None)
+        began = time.perf_counter()
+        encoded = await encode(shot["image"], write=write) if encode else None
+        timings["encode_ms"] = round(timings.get("encode_ms", 0) + (time.perf_counter() - began) * 1000, 1)
+        # A frame whose size disagrees with the screenshot is never used for coordinates.
+        if encoded and (encoded["device_width"], encoded["device_height"]) != (shot["width"], shot["height"]):
+            encoded = None
+        if encoded or "digest" not in shot:
+            shot["digest"] = encoded["pixel_sha256"] if encoded else None
+            shot["signature"] = encoded["signature"] if encoded else None
+        if write:
+            shot["encoded"] = encoded if encoded and encoded.get("image") else None
+        return shot
+
+    async def publish(self, identifier, session_id, grant, shot, detail, timings):
+        """Turn a screenshot into the frame the caller may act on."""
+        await self.digest(shot, timings, write=detail == "standard")
+        self.current(identifier, grant, "Control was stopped. The screenshot was discarded.")
+        encoded = shot.get("encoded") if detail == "standard" else None
+        frame = {"frame_id": secrets.token_hex(16), "observed_at": shot["at"],
+                 "width": shot["width"], "height": shot["height"], "lease_id": grant["lease_id"],
+                 "sha256": shot["sha256"], "digest": shot["digest"], "signature": shot["signature"]}
+        # Owner preview must not invalidate the agent's in-flight frame.
+        if session_id is not None:
+            self.frames[identifier] = frame
+        image = encoded["image"] if encoded else shot["image"]
+        width, height = (encoded["width"], encoded["height"]) if encoded else (shot["width"], shot["height"])
+        result = {"frame_id": frame["frame_id"], "observed_at": frame["observed_at"],
+                  # width/height describe the returned image; normalized coordinates are the same in both sizes.
+                  "width": width, "height": height, "device_width": shot["width"], "device_height": shot["height"],
+                  "image_scale": round(width / shot["width"], 6), "lease_id": grant["lease_id"],
+                  "image_sha256": shot["sha256"], "device_id": identifier,
+                  "image_base64": base64.b64encode(image).decode(),
+                  "mime_type": encoded["mime_type"] if encoded else "image/png"}
+        self.previews[identifier] = dict(result)
+        return result
+
+    async def capture_frame(self, identifier, session_id, grant, detail, timings):
+        """Capture while the caller holds the device lock; never rediscover mid-step."""
+        self.current(identifier, grant)
+        try:
+            shot = await self.shoot(identifier, timings)
         except (DeviceError, OSError) as exc:
             self.invalidate_inventory()
             if session_id is not None:
@@ -335,98 +489,250 @@ class DeviceHub:
             if isinstance(exc, OSError):
                 raise DeviceError("capture_failed", "The screenshot could not be read. Observe again before another input.") from exc
             raise
-        if self.assignments.get(identifier) is not grant or grant["expires_at"] <= self.clock():
-            raise DeviceError("control_stopped", "Control was stopped. The screenshot was discarded.", 403)
-        frame = {"frame_id": secrets.token_hex(16), "observed_at": self.clock(),
-                 "width": width, "height": height, "lease_id": grant["lease_id"],
-                 "image_sha256": hashlib.sha256(image).hexdigest()}
-        # Owner preview must not invalidate the agent's in-flight frame.
-        if session_id is not None:
-            self.frames[identifier] = frame
-        return {**frame, "device_id": identifier, "image_base64": base64.b64encode(image).decode(), "mime_type": "image/png"}
+        return await self.publish(identifier, session_id, grant, shot, detail, timings)
 
-    async def act(self, identifier, session_id, body):
+    async def settle(self, identifier, grant, baseline, mode, budget_ms, encode, started, timings):
+        """Bounded readiness check after input: (final screenshot, state, facts).
+
+        unchanged: no screenshot within the bound differed from the one before the input.
+        changed:   the screen differs; whether it has come to rest was not checked.
+        stable:    it differed, and two consecutive screenshots then matched.
+        timed_out: it was still changing when the bound was reached.
+
+        `once` takes one screenshot. `auto` takes a second one only if the
+        first shows no change yet (the caller uses it after resident input
+        only). `stable` keeps comparing consecutive screenshots until the
+        screen rests or the caller's bound is reached. No mode sleeps: the
+        wait is the time the screenshots take.
+        """
+        began = time.perf_counter()
+        write = encode and mode != "stable"
+        shot = await self.shoot(identifier, timings)
+        await self.digest(baseline, timings)  # After the screenshot, so it never delays it.
+        await self.digest(shot, timings, write=write)
+        changed = not same_pixels(baseline, shot)
+        rested = False
+        facts = {"mode": mode, "captures": 1}
+        while facts["captures"] < {"once": 1, "auto": 2}.get(mode, SETTLE_MAX_CAPTURES):
+            if mode == "auto" and changed:
+                break
+            if time.perf_counter() - started > SETTLE_BUDGET_SECONDS:
+                break
+            # `stable` always compares at least two screenshots; after that the caller's bound decides.
+            if facts["captures"] >= 2 and (time.perf_counter() - began) * 1000 >= budget_ms:
+                break
+            try:
+                self.current(identifier, grant)
+                following = await self.digest(await self.shoot(identifier, timings), timings, write=write)
+            except (DeviceError, OSError) as exc:
+                # The earlier screenshot stays valid; report what is known so far.
+                self.invalidate_inventory()
+                facts["error"] = getattr(exc, "code", "capture_failed")
+                break
+            facts["captures"] += 1
+            rested = steady(shot, following)
+            shot = following
+            changed = changed or not same_pixels(baseline, shot)
+            if mode == "stable" and changed and rested:
+                break
+        facts["waited_ms"] = round((time.perf_counter() - began) * 1000, 1)
+        if not changed:
+            return shot, "unchanged", facts
+        if mode != "stable":
+            return shot, "changed", facts
+        return shot, "stable" if rested else "timed_out", facts
+
+    async def act(self, identifier, session_id, body, authorize=None):
         started = time.perf_counter()
         grant = self.lease(identifier, session_id)
         observe_after = body.get("observe_after", True)
         if not isinstance(observe_after, bool):
             raise DeviceError("invalid_action", "observe_after must be a boolean.", 400)
+        mode = choice(body, "settle", "auto", ("auto", "stable", "once"))
+        budget_ms = bounded(body, "settle_timeout_ms", SETTLE_DEFAULT_MS, SETTLE_MAX_MS)
+        pause_ms = bounded(body, "pause_ms", PAUSE_DEFAULT_MS, PAUSE_MAX_MS)
+        detail = choice(body, "image_detail", default_detail(), ("standard", "full"))
+        transport = choice(body, "transport", "auto", ("auto", "oneshot"))
         if self.journal_error:
             raise DeviceError("history_unavailable", "IVE cannot read its device input history. Control is paused to prevent repeated input. Restore the history or contact support before continuing.", 503)
-        command = action_command(body.get("action"), body.get("arguments", {}))
+        steps, listed = action_steps(body)
         cid = body.get("command_id", "")
         if not isinstance(cid, str) or not COMMAND_ID.fullmatch(cid):
             raise DeviceError("command_id_required", "Supply a unique command_id (8–100 letters, digits, underscores or hyphens).", 400)
         key = f"{session_id}:{identifier}:{cid}"
-        digest = hashlib.sha256(json.dumps(command, ensure_ascii=True).encode()).hexdigest()
+        # A single action keeps its 1.0.43 digest, so a retransmission across an update is still recognized.
+        commands = [command for _, command in steps]
+        digest = hashlib.sha256(json.dumps({"actions": commands} if listed else commands[0], ensure_ascii=True).encode()).hexdigest()
         async with self.locks.setdefault(identifier, asyncio.Lock()):
             if key in self.results:
                 previous = self.results[key]
                 if previous["digest"] != digest:
                     raise DeviceError("command_id_reused", "This command_id belongs to a different action.")
-                return {**{k: v for k, v in previous.items() if k != "digest"},
-                        "replayed": True,
+                return {**public_result(previous), "replayed": True,
                         "next_step": "Read the previous result or observe again. This input was not sent again."}
-            if self.assignments.get(identifier) is not grant or grant["expires_at"] <= self.clock():
-                raise DeviceError("control_stopped", "Control was stopped.", 403)
+            self.current(identifier, grant)
             frame = self.frames.get(identifier)
             if (not frame or frame["frame_id"] != body.get("frame_id") or frame["lease_id"] != grant["lease_id"]
                     or self.clock() - frame["observed_at"] > FRAME_SECONDS):
                 raise DeviceError("fresh_frame_required", "Observe the iPhone again before sending this action.")
+            timings = {}
+            checked = time.perf_counter()
             device = await self.find(identifier)
             self.validate_device(device)
-            # Confirm orientation immediately before coordinate-based actions.
-            if command[0] in {"tap", "swipe"}:
-                try:
-                    _, width, height = await self.adapter.observe(identifier, identifier)
-                except DeviceError:
-                    self.frames.pop(identifier, None)
-                    self.invalidate_inventory()
-                    raise
-                if width >= height or (width, height) != (frame["width"], frame["height"]):
-                    self.frames.pop(identifier, None)
-                    raise DeviceError("orientation_changed", "Hold the iPhone in portrait and observe its screen again.")
-            if self.assignments.get(identifier) is not grant or grant["expires_at"] <= self.clock():
-                raise DeviceError("control_stopped", "Control was stopped.", 403)
-            if self.clock() - frame["observed_at"] > FRAME_SECONDS:
-                self.frames.pop(identifier, None)
-                raise DeviceError("fresh_frame_required", "The observation expired while preparing input. Observe again.")
-            self.frames.pop(identifier, None)
-            record = {"command_id": cid, "digest": digest, "state": "running"}
-            self.results[key] = record
-            self.save_results()  # Persist before dispatch. A restart cannot blindly replay input.
+            timings["discovery_ms"] = round((time.perf_counter() - checked) * 1000, 1)
+            timings["orientation_ms"] = 0
+            timings["input_ms"] = 0
+
+            actions = [{"index": index, "action": name, "state": "not_run"} for index, (name, _) in enumerate(steps)]
+            record = {"command_id": cid, "digest": digest, "state": "running",
+                      "requested": len(steps), "completed": 0, "actions": actions}
+            captures = {"before": 0, "after": 0}
+            baseline = frame
+            # The frame the agent read vouches for its own orientation while it is fresh.
+            proof_at = frame["observed_at"] if frame["width"] < frame["height"] else None
+            stopped = None
             try:
-                input_started = time.perf_counter()
-                await self.adapter.act(identifier, command, identifier)
-                record.update(state="submitted", message="Input submitted. Observe the iPhone to verify the result.")
-            except DeviceError as exc:
-                record.update(state="outcome_unknown", message=str(exc), code=exc.code)
-                self.invalidate_inventory()
-            finally:
-                if self.assignments.get(identifier) is not grant:
-                    record.update(state="outcome_unknown", message="Control stopped during the action. Check the screen before continuing.")
+                for index, (name, command) in enumerate(steps):
+                    drop_frame = False  # Before the first input: does this failure invalidate the frame?
+                    try:
+                        if index:
+                            if pause_ms:
+                                await asyncio.sleep(pause_ms / 1000)
+                                timings["pause_ms"] = timings.get("pause_ms", 0) + pause_ms
+                            if authorize:
+                                # Permissions are read again for every action, never cached.
+                                try:
+                                    await authorize()
+                                except DeviceError:
+                                    raise
+                                except Exception as exc:
+                                    raise DeviceError("control_denied", "The session's permission could not be confirmed.", 403) from exc
+                            if time.perf_counter() - started > ACT_BUDGET_SECONDS:
+                                raise DeviceError("batch_budget", "This call ran out of time. Read the screen and send the remaining actions again.")
+                            self.current(identifier, grant)
+                            if self.clock() - frame["observed_at"] > FRAME_SECONDS:
+                                raise DeviceError("fresh_frame_required", "The observation expired during the batch. Observe again.")
+                        # Confirm orientation immediately before coordinate-based actions.
+                        if command[0] in {"tap", "swipe"} and not (
+                                proof_at is not None and 0 <= self.clock() - proof_at < ORIENTATION_SECONDS):
+                            drop_frame = True
+                            try:
+                                shot = await self.shoot(identifier, timings, "orientation_ms")
+                            except DeviceError:
+                                self.invalidate_inventory()
+                                raise
+                            captures["before"] += 1
+                            if shot["width"] >= shot["height"] or (shot["width"], shot["height"]) != (frame["width"], frame["height"]):
+                                raise DeviceError("orientation_changed", "Hold the iPhone in portrait and observe its screen again.")
+                            proof_at = shot["at"]
+                            if index == 0:
+                                baseline = shot  # The freshest view of the screen before any input.
+                            drop_frame = False
+                            self.current(identifier, grant)
+                            drop_frame = True
+                            if self.clock() - frame["observed_at"] > FRAME_SECONDS:
+                                raise DeviceError("fresh_frame_required", "The observation expired while preparing input. Observe again.")
+                        drop_frame = False
+                        self.current(identifier, grant)  # Last check; nothing is awaited between here and the dispatch.
+                    except DeviceError as exc:
+                        if index == 0:
+                            # Nothing was sent and nothing is recorded: the caller starts over.
+                            if drop_frame:
+                                self.frames.pop(identifier, None)
+                            raise
+                        stopped = exc
+                        break
+                    if index == 0:
+                        self.frames.pop(identifier, None)
+                        self.results[key] = record
+                    step = actions[index]
+                    step["state"] = "running"
+                    self.save_results()  # Persist before dispatch. A restart cannot blindly replay input.
+                    input_started = time.perf_counter()
+                    try:
+                        carried = await self.adapter.act(identifier, command, identifier,
+                                                         transport=transport, generation=grant["lease_id"])
+                        step["state"] = "submitted"
+                        if isinstance(carried, dict):
+                            step.update({k: v for k, v in carried.items() if k in {
+                                "transport", "fallback", "tunnel_hold", "connect_ms", "probe_ms", "send_ms", "reconnected"}})
+                    except DeviceError as exc:
+                        step.update(state="not_sent" if exc.sent is False else "outcome_unknown", code=exc.code, message=str(exc))
+                        self.invalidate_inventory()
+                    finally:
+                        step["input_ms"] = round((time.perf_counter() - input_started) * 1000, 1)
+                        timings["input_ms"] = round(timings["input_ms"] + step["input_ms"], 1)
+                        if self.assignments.get(identifier) is not grant:
+                            step.update(state="outcome_unknown", message="Control stopped during the action. Check the screen before continuing.")
+                    if step["state"] != "submitted":
+                        break
+                    record["completed"] = index + 1
+
+                done, total = record["completed"], len(steps)
+                failed = next((step for step in actions if step["state"] in {"outcome_unknown", "not_sent"}), None)
+                if failed and (failed["state"] == "outcome_unknown" or done == 0):
+                    record.update(state="outcome_unknown", message=failed["message"] if total == 1 or failed["state"] == "not_sent" else
+                                  f"Action {failed['index'] + 1} of {total} has an unknown outcome: {failed['message']} "
+                                  f"{done} earlier action(s) were submitted; later ones did not run.")
+                    if failed.get("code"):
+                        record["code"] = failed["code"]
+                elif failed or stopped:
+                    reason = stopped or DeviceError(failed["code"], failed["message"])
+                    record.update(state="submitted", stopped={"index": done, "code": reason.code, "message": str(reason)},
+                                  message=f"Stopped before action {done + 1} of {total}: {reason} "
+                                          f"Actions 1 to {done} were submitted; the rest did not run.")
+                else:
+                    record.update(state="submitted", message="Input submitted. Observe the iPhone to verify the result.")
                 self.save_results()
-            result = {k: v for k, v in record.items() if k != "digest"}
-            timings = {"input_ms": round((time.perf_counter() - input_started) * 1000, 1)}
+            finally:
+                if record["state"] == "running" and self.results.get(key) is record:
+                    # An unexpected failure after input began must not leave a record that reads as still running.
+                    for step in actions:
+                        if step["state"] == "running":
+                            step["state"] = "outcome_unknown"
+                    record.update(state="outcome_unknown", message="The action was interrupted. Check the screen before continuing.")
+                    try:
+                        self.save_results()
+                    except OSError:
+                        pass
+            result = public_result(record)
             if observe_after and record["state"] == "submitted":
-                capture_started = time.perf_counter()
                 try:
-                    observation = await self.capture_frame(identifier, session_id, grant)
-                    result.update(observation)
-                    result["screen_changed"] = observation["image_sha256"] != frame["image_sha256"]
-                    result["message"] = "Input submitted. Inspect the returned screenshot; use its frame_id for the next action."
+                    self.current(identifier, grant)
+                    try:
+                        # The second look of `auto` stands in for the fixed wait the one-shot helper has before
+                        # it exits. After a one-shot input one screenshot is enough, exactly as before.
+                        quick = actions[record["completed"] - 1].get("transport") == "resident"
+                        shot, screen_state, facts = await self.settle(
+                            identifier, grant, baseline, mode if mode != "auto" or quick else "once", budget_ms,
+                            detail == "standard", started, timings)
+                        facts["mode"] = mode
+                        captures["after"] = facts["captures"]
+                    except (DeviceError, OSError) as exc:
+                        self.invalidate_inventory()
+                        if isinstance(exc, OSError):
+                            raise DeviceError("capture_failed", "The screenshot could not be read. Observe again before another input.") from exc
+                        raise
+                    result.update(await self.publish(identifier, session_id, grant, shot, detail, timings))
+                    result.update(screen_state=screen_state, screen_changed=screen_state != "unchanged", settle=facts)
+                    if result["state"] == "submitted":
+                        result["message"] = "Input submitted. Inspect the returned screenshot; use its frame_id for the next action."
+                    else:
+                        result["next_step"] = ("Continue from the returned screenshot with the remaining actions and a new "
+                                               "command_id. Do not send the submitted actions again.")
                 except DeviceError as exc:
                     # The input is already journaled. A failed screenshot cannot
                     # turn this into a safe-to-retry input or lose its outcome.
+                    self.frames.pop(identifier, None)
                     result["observation_error"] = {"code": exc.code, "message": str(exc)}
                     result["next_step"] = "Observe again before another input; do not repeat the submitted input."
                     if self.assignments.get(identifier) is not grant or grant["expires_at"] <= self.clock():
                         record.update(state="outcome_unknown", message="Control stopped while observing the action result.")
                         self.save_results()
                         result.update(state=record["state"], message=record["message"])
-                timings["capture_ms"] = round((time.perf_counter() - capture_started) * 1000, 1)
             timings["total_ms"] = round((time.perf_counter() - started) * 1000, 1)
             result["timings_ms"] = timings
+            result["captures"] = captures
             return result
 
     async def close(self):

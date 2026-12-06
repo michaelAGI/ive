@@ -20,6 +20,7 @@ test('setup creates one session, grants its chosen scope, then sends the task', 
   assert.equal(calls[0][1].permission_mode, 'bypassPermissions')
   assert.deepEqual(calls[1].slice(1), ['grant-setup', { session_id: 'agent-1', device_id: 'phone-1', control_after_setup: true }])
   assert.match(calls[2][2], /Only after setup and a fresh observation succeed/)
+  assert.match(calls[2][2], /together in one device_act call/)
   assert.match(calls[2][2], /Review my screenshots\./)
 })
 test('default permissions remain default when full access is off', async () => {
@@ -28,6 +29,9 @@ test('default permissions remain default when full access is off', async () => {
   assert.equal(calls[0][1].permission_mode, 'default')
   assert.equal(calls[1][1], 'assign')
   assert.match(calls[2][2], /Read my calendar/)
+  assert.match(calls[2][2], /into one device_act call as an ordered actions list \(up to 8/)
+  assert.match(calls[2][2], /never resend the completed ones/)
+  assert.match(calls[2][2], /without requesting a duplicate observation/)
 })
 test('failed grant cannot send instructions to an unassigned agent', async () => {
   const { api, calls } = fixture({ deviceHubAction: async () => { throw new Error('Device busy') } })
