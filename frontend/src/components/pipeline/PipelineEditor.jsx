@@ -350,7 +350,7 @@ export default function PipelineEditor({ onClose }) {
   }, [pipeline])
 
   const updateTransition = useCallback((tid, updates) => {
-    setPipeline((p) => ({
+    setPipeline((p) => (!p ? p : {
       ...p,
       transitions: p.transitions.map((t) => (t.id === tid ? { ...t, ...updates } : t)),
     }))
@@ -442,6 +442,27 @@ export default function PipelineEditor({ onClose }) {
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
   }, [pipeline, zoom, updateStage])
+
+  // Drag the handle of a selected edge to re-route it. `control` is an absolute
+  // canvas-space point the edge passes through; the delta is divided by zoom.
+  const handleEdgeHandleMouseDown = useCallback((transitionId, startPoint, e) => {
+    e.stopPropagation()
+    e.preventDefault()
+    const startX = e.clientX
+    const startY = e.clientY
+    const onMove = (me) => {
+      const dx = (me.clientX - startX) / zoom
+      const dy = (me.clientY - startY) / zoom
+      if (!dx && !dy) return
+      updateTransition(transitionId, { control: { x: startPoint.x + dx, y: startPoint.y + dy } })
+    }
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  }, [zoom, updateTransition])
 
   const handlePortClick = useCallback((stageId, e) => {
     e.stopPropagation()
@@ -546,6 +567,18 @@ export default function PipelineEditor({ onClose }) {
     const cx1 = x1 + Math.min(80, Math.abs(x2 - x1) * 0.4)
     const cx2 = x2 - Math.min(80, Math.abs(x2 - x1) * 0.4)
 
+    // Optional user-routed control point: the curve passes through it with a
+    // horizontal tangent. Without it the automatic bezier is used.
+    const ctl = transition.control && Number.isFinite(transition.control.x) && Number.isFinite(transition.control.y)
+      ? transition.control : null
+    const pathD = ctl
+      ? (() => {
+        const k = Math.max(40, Math.min(160, Math.abs(ctl.x - x1) * 0.4, Math.abs(x2 - ctl.x) * 0.4))
+        return `M ${x1} ${y1} C ${x1 + Math.min(80, k)} ${y1}, ${ctl.x - k} ${ctl.y}, ${ctl.x} ${ctl.y} S ${x2 - Math.min(80, k)} ${y2}, ${x2} ${y2}`
+      })()
+      : `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`
+    const handlePoint = ctl || { x: (x1 + x2) / 2, y: (y1 + y2) / 2 }
+
     const isSelected = selectedTransitionId === transition.id
     const condColor = transition.condition === 'on_pass' ? 'var(--x-good)'
       : transition.condition === 'on_fail' ? 'var(--x-accent-ink)'
@@ -558,14 +591,25 @@ export default function PipelineEditor({ onClose }) {
     const isFlowing = srcStatus === 'completed' && tgtStatus === 'running'
 
     return (
-      <g key={transition.id} onClick={(e) => { e.stopPropagation(); setSelectedTransitionId(transition.id); setSelectedStageId(null) }}>
+      <g key={transition.id} data-pipeline-edge={transition.id} data-selected={isSelected ? 'true' : undefined}
+        onClick={(e) => { e.stopPropagation(); setSelectedTransitionId(transition.id); setSelectedStageId(null) }}>
         <path
-          d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
+          d={pathD}
           fill="none"
           stroke={isSelected ? 'var(--x-accent-ink)' : condColor}
           strokeWidth={isSelected ? 2.5 : 1.5}
           strokeDasharray={isFlowing ? '8 4' : 'none'}
           style={isFlowing ? { animation: 'dash 0.6s linear infinite' } : {}}
+          className="cursor-pointer"
+        />
+        {/* Wide invisible hit area so thin edges are easy to click */}
+        <path
+          data-pipeline-edge-hit
+          d={pathD}
+          fill="none"
+          stroke="transparent"
+          strokeWidth={20}
+          pointerEvents="stroke"
           className="cursor-pointer"
         />
         {/* Arrow head */}
@@ -576,8 +620,8 @@ export default function PipelineEditor({ onClose }) {
         {/* Condition label */}
         {transition.condition !== 'always' && (
           <text
-            x={(x1 + x2) / 2}
-            y={(y1 + y2) / 2 - 8}
+            x={handlePoint.x}
+            y={handlePoint.y - 8}
             textAnchor="middle"
             fill={condColor}
             fontSize="10"
@@ -586,6 +630,19 @@ export default function PipelineEditor({ onClose }) {
           >
             {transition.label || transition.condition.replace('on_', '')}
           </text>
+        )}
+        {isSelected && (
+          <circle
+            data-pipeline-edge-handle
+            cx={handlePoint.x}
+            cy={handlePoint.y}
+            r={7}
+            fill="var(--x-surface-2)"
+            stroke="var(--x-accent-ink)"
+            strokeWidth={2}
+            className="cursor-move"
+            onMouseDown={(e) => handleEdgeHandleMouseDown(transition.id, handlePoint, e)}
+          />
         )}
       </g>
     )
