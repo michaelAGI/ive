@@ -53,6 +53,29 @@ const BOARD_COLUMNS = [
 const NODE_W = 200
 const NODE_H = 80
 
+// Edge geometry. An edge always leaves the source port to the right and
+// arrives at the target port from the left. Forward edges without a control
+// point use the classic S-bezier. Backward edges (target left of / below the
+// source) and re-routed edges pass through a point C with a horizontal
+// tangent: rightward for forward travel, leftward for backward travel, so the
+// curve is smooth and never loops. Unrouted backward edges get an automatic C
+// under both nodes.
+function edgeGeometry(x1, y1, x2, y2, control) {
+  const backward = x2 - x1 < 60
+  let c = control
+  if (!c && backward) c = { x: (x1 + x2) / 2, y: Math.max(y1, y2) + NODE_H / 2 + 50 }
+  if (!c) {
+    const k = Math.min(80, Math.abs(x2 - x1) * 0.4)
+    return { d: `M ${x1} ${y1} C ${x1 + k} ${y1}, ${x2 - k} ${y2}, ${x2} ${y2}`, point: { x: (x1 + x2) / 2, y: (y1 + y2) / 2 } }
+  }
+  const dir = (x2 - 30) >= (x1 + 30) ? 1 : -1 // travel direction through C
+  const k1 = Math.max(60, Math.min(180, Math.max(Math.abs(c.x - x1) * 0.5, Math.abs(c.y - y1) * 0.4)))
+  const k2 = Math.max(60, Math.min(180, Math.max(Math.abs(c.x - x2) * 0.5, Math.abs(c.y - y2) * 0.4)))
+  const d = `M ${x1} ${y1} C ${x1 + k1} ${y1}, ${c.x - dir * k1} ${c.y}, ${c.x} ${c.y}`
+    + ` C ${c.x + dir * k2} ${c.y}, ${x2 - k2} ${y2}, ${x2} ${y2}`
+  return { d, point: c }
+}
+
 export default function PipelineEditor({ onClose }) {
   useEffect(() => { emitTourEvent('tool-opened', { toolId: 'pipeline-editor' }) }, [])
   const pipelines = useStore((s) => s.pipelines)
@@ -567,17 +590,9 @@ export default function PipelineEditor({ onClose }) {
     const cx1 = x1 + Math.min(80, Math.abs(x2 - x1) * 0.4)
     const cx2 = x2 - Math.min(80, Math.abs(x2 - x1) * 0.4)
 
-    // Optional user-routed control point: the curve passes through it with a
-    // horizontal tangent. Without it the automatic bezier is used.
     const ctl = transition.control && Number.isFinite(transition.control.x) && Number.isFinite(transition.control.y)
       ? transition.control : null
-    const pathD = ctl
-      ? (() => {
-        const k = Math.max(40, Math.min(160, Math.abs(ctl.x - x1) * 0.4, Math.abs(x2 - ctl.x) * 0.4))
-        return `M ${x1} ${y1} C ${x1 + Math.min(80, k)} ${y1}, ${ctl.x - k} ${ctl.y}, ${ctl.x} ${ctl.y} S ${x2 - Math.min(80, k)} ${y2}, ${x2} ${y2}`
-      })()
-      : `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`
-    const handlePoint = ctl || { x: (x1 + x2) / 2, y: (y1 + y2) / 2 }
+    const { d: pathD, point: handlePoint } = edgeGeometry(x1, y1, x2, y2, ctl)
 
     const isSelected = selectedTransitionId === transition.id
     const condColor = transition.condition === 'on_pass' ? 'var(--x-good)'
@@ -642,6 +657,7 @@ export default function PipelineEditor({ onClose }) {
             strokeWidth={2}
             className="cursor-move"
             onMouseDown={(e) => handleEdgeHandleMouseDown(transition.id, handlePoint, e)}
+            onDoubleClick={(e) => { e.stopPropagation(); if (transition.control) updateTransition(transition.id, { control: null }) }}
           />
         )}
       </g>

@@ -26,6 +26,13 @@
 //   other transition fields (id/source/target/condition/condition_config/label) stay intact.
 //   The backend stores `transitions` as an opaque JSON blob, so no backend change is required.
 //
+//   Double-click on the handle resets the edge to the automatic route: `control` becomes null (or is
+//   removed), the path equals the automatic path again, the pipeline is dirty, and saving sends the
+//   transition without a control point.
+//   Backward edges (target left of source): the route leaves the source port to the RIGHT, arrives at the
+//   target port from the LEFT, never reverses x direction close to a port (no hooks) and never crosses
+//   itself — with the automatic route AND with any control point.
+//
 //   Behaviour: dragging the handle marks the pipeline dirty ("unsaved"), does NOT pan the canvas,
 //   does NOT move any stage and keeps the edge selected. Delete/Backspace still deletes the
 //   selected edge. Moving a connected stage keeps the edge attached to it (and the handle on the line).
@@ -75,6 +82,13 @@ const makePipelines = () => [
   { id: 'pipe2', name: 'Routed Pipeline', description: '', preset: false, workspace_id: 'ws', status: 'draft',
     stages: [stage('a', 'Alpha', 40, 80), stage('b', 'Beta', 420, 240)],
     transitions: [{ id: 't1', source: 'a', target: 'b', condition: 'always', condition_config: {}, label: '', control: { x: 330, y: 420 } }], triggers: [] },
+  // backward edge g (right) -> a (left): auto route / far control point
+  { id: 'pipe3', name: 'Backward Pipeline', description: '', preset: false, workspace_id: 'ws', status: 'draft',
+    stages: [stage('a', 'Alpha', 40, 240), stage('g', 'Gamma', 600, 80)],
+    transitions: [{ id: 't1', source: 'g', target: 'a', condition: 'always', condition_config: {}, label: '' }], triggers: [] },
+  { id: 'pipe4', name: 'Backward Routed', description: '', preset: false, workspace_id: 'ws', status: 'draft',
+    stages: [stage('a', 'Alpha', 40, 240), stage('g', 'Gamma', 600, 80)],
+    transitions: [{ id: 't1', source: 'g', target: 'a', condition: 'always', condition_config: {}, label: '', control: { x: 340, y: 560 } }], triggers: [] },
 ]
 
 async function setup() {
@@ -169,6 +183,26 @@ const distToPath = async (page, pt, id = 't1') => edge(page, id).locator('[data-
   }
   return best
 }, pt)
+// Path samples in canvas (user) units + shape verdicts for backward-edge routing.
+const shape = async (page, id = 't1') => edge(page, id).locator('[data-pipeline-edge-hit]').evaluate((el) => {
+  const len = el.getTotalLength(), N = 400
+  const pts = []
+  for (let i = 0; i <= N; i++) { const q = el.getPointAtLength((len * i) / N); pts.push([q.x, q.y]) }
+  const at = (l) => { const q = el.getPointAtLength(Math.max(0, Math.min(len, l))); return [q.x, q.y] }
+  const ccw = (a, b, c) => (c[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - a[0])
+  const cross = (p1, p2, p3, p4) => ccw(p1, p3, p4) * ccw(p2, p3, p4) < 0 && ccw(p1, p2, p3) * ccw(p1, p2, p4) < 0
+  let crossings = 0
+  for (let i = 0; i < N; i++) for (let j = i + 3; j < N; j++) if (cross(pts[i], pts[i + 1], pts[j], pts[j + 1])) crossings++
+  const monotoneX = (from, to) => { let ok = true; for (let l = from; l < to; l += 2) if (at(l + 2)[0] < at(l)[0] - 0.01) ok = false; return ok }
+  return {
+    crossings,
+    leavesRight: at(10)[0] > at(0)[0] + 3,
+    arrivesFromLeft: at(len)[0] > at(len - 10)[0] + 3,
+    noHookAtStart: monotoneX(0, 30),
+    noHookAtEnd: monotoneX(len - 32, len - 2),
+    start: at(0), end: at(len),
+  }
+})
 const drag = async (page, from, dx, dy) => {
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
@@ -398,6 +432,74 @@ try {
     const exp = h0 && { x: (h0.x + 60 - a.x) / scale + 40, y: (h0.y + 60 - a.y) / scale + 80 }
     check('control is saved in canvas units under zoom (±2)', !!c && !!exp && near(c.x, exp.x, 2) && near(c.y, exp.y, 2), `${JSON.stringify(c)} vs ${JSON.stringify(exp)}`)
     await context.close()
+  })
+
+  // ── 11. Backward edges (target left of source): clean, loop-free routing ──
+  const verdict = (name, v) => {
+    check(`${name}: leaves the source port to the right`, v.leavesRight)
+    check(`${name}: arrives at the target port from the left`, v.arrivesFromLeft)
+    check(`${name}: no hook at the source port`, v.noHookAtStart)
+    check(`${name}: no hook at the target port`, v.noHookAtEnd)
+    check(`${name}: path does not cross itself`, v.crossings === 0, `${v.crossings} crossings`)
+  }
+  await section('Backward edge, automatic route', async () => {
+    const { context, page, errors } = await setup()
+    await openCanvas(page, 'Backward Pipeline')
+    verdict('auto backward', await shape(page))
+    check('auto backward: edge connects Gamma right port → Alpha left port', await (async () => {
+      const v = await shape(page); return near(v.start[0], 800, 1) && near(v.start[1], 120, 1) && near(v.end[0], 40, 1) && near(v.end[1], 280, 1)
+    })())
+    check('auto backward: no page errors', errors.length === 0, errors.join(' | '))
+    await context.close()
+  })
+  await section('Backward edge with a far control point', async () => {
+    const { context, page } = await setup()
+    await openCanvas(page, 'Backward Routed')
+    const v = await shape(page)
+    verdict('routed backward', v)
+    const a = await box(page, 'a')
+    check('routed backward: path passes through the saved control point', (await distToPath(page, { x: a.x - 40 + 340, y: a.y - 240 + 560 })) <= 3)
+    await context.close()
+    // drag the handle of an auto-routed backward edge far below the nodes
+    const r = await setup()
+    await openCanvas(r.page, 'Backward Pipeline')
+    await select(r.page)
+    const h = await handleCenter(r.page)
+    if (h) await drag(r.page, h, -150, 260)
+    verdict('dragged backward', await shape(r.page))
+    const h1 = await handleCenter(r.page)
+    check('dragged backward: edge passes through the dropped handle', h1 !== null && (await distToPath(r.page, h1)) <= 3)
+    await r.context.close()
+  })
+
+  // ── 12. Double-click on the handle resets to the automatic route ──
+  await section('Double-click on the handle resets the route', async () => {
+    const { context, page, calls } = await setup()
+    await openCanvas(page)
+    const dAuto = await dAttr(page)
+    await select(page)
+    let h = await handleCenter(page)
+    if (h) await drag(page, h, 50, 100)
+    check('precondition: edge is re-routed', (await dAttr(page)) !== dAuto)
+    h = await handleCenter(page)
+    if (h) await page.mouse.dblclick(h.x, h.y)
+    await page.waitForTimeout(200)
+    check('double-click on the handle restores the automatic path', (await dAttr(page)) === dAuto)
+    check('edge stays selected after the reset', await edge(page).getAttribute('data-selected') === 'true')
+    check('reset leaves the pipeline dirty (change to save)', await isDirty(page))
+    await save(page)
+    const t = calls.put[0]?.body?.transitions?.[0]
+    check('saved transition has no control point after the reset', !!t && (t.control === null || t.control === undefined), JSON.stringify(t?.control))
+    await context.close()
+
+    const r = await setup()
+    await openCanvas(r.page, 'Backward Routed')
+    await select(r.page)
+    const hb = await handleCenter(r.page)
+    if (hb) await r.page.mouse.dblclick(hb.x, hb.y)
+    await r.page.waitForTimeout(200)
+    verdict('reset backward', await shape(r.page))
+    await r.context.close()
   })
 } finally {
   await browser.close()
