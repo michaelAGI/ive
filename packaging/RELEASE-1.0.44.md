@@ -18,6 +18,8 @@ Handing a tab out waits for Terminal. The session only leaves IVE once Terminal 
 
 A shell that was started with a start file or an option, as editors open their terminals (bash --init-file, -o vi, fish -C), now counts as waiting at its prompt and can be moved. Codex tools that are not conversations, such as codex execpolicy, are no longer taken for one.
 
+In the pipeline editor (Cmd+Shift+L), Escape goes back one step at a time: it closes an open dialog, leaves a text field, cancels an arrow you are drawing, clears the selection, returns from a pipeline to the list and only then closes the editor. If the pipeline has unsaved changes, IVE asks whether to save or discard them. Arrows are easier to click. A selected arrow shows a handle you can drag to route it around other steps, the route is saved with the pipeline, and a double-click on the handle puts the arrow back. Arrows that point backwards no longer loop at their ends.
+
 Also fixed: closing a tab goes to the next tab of the strip, and the pop-up for sessions that need you no longer covers the terminal's buttons.
 
 IVE 1.0.43 was not published on its own. Its changes are part of this release.

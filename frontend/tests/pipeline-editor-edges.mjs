@@ -41,7 +41,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
 
 const cliFeatures = JSON.parse(await readFile(new URL('./fixtures/cli-profiles.json', import.meta.url), 'utf8'))
@@ -55,7 +55,9 @@ const server = await createServer({
 })
 await server.listen()
 const url = server.resolvedUrls.local[0]
-const browser = await chromium.launch()
+// The app's window is WebKit: the release QA runs this in both engines.
+const engine = process.env.IVE_QA_BROWSER === 'webkit' ? webkit : chromium
+const browser = await engine.launch()
 
 const failures = []
 let total = 0
