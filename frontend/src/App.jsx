@@ -918,6 +918,9 @@ export default function App() {
       // it must not also close a panel or leave the Session level.
       if (document.querySelector('[data-ive-popover]')) return
       if (document.querySelector('[data-ive-review-dialog]')) return
+      // The Pipeline Editor owns Escape while mounted: it steps back one layer
+      // (dialog, edge mode, selection, canvas -> overview) before it closes.
+      if (document.querySelector('[data-pipeline-editor]')) return
       if (taskFlow) return // The active task modal owns Escape and pending writes.
       // Text fields keep their local Escape behavior. A focused terminal in
       // the Session view also uses Escape to return to the Board.
@@ -957,7 +960,6 @@ export default function App() {
         [showPlan, () => setShowPlan(false)],
         // FeatureBoard owns Escape while mounted so inline edit/composer/detail
         // layers can cancel (and protect dirty text) before the board closes.
-        [showPipelineEditor, () => setShowPipelineEditor(false)],
         [showTree, () => setShowTree(false)],
         [showSessionSidebar, () => setShowSessionSidebar(false), true],
         [showTemplates, () => setShowTemplates(false)],

@@ -91,6 +91,7 @@ export default function PipelineEditor({ onClose }) {
   const [activeRunId, setActiveRunId] = useState(null)
   const [selectedRunDetailId, setSelectedRunDetailId] = useState(null)
   const [showVarDialog, setShowVarDialog] = useState(false)
+  const [showUnsavedDialog, setShowUnsavedDialog] = useState(false)
   const [pendingVars, setPendingVars] = useState({})
   const canvasRef = useRef(null)
   const dragStartRef = useRef(null)
@@ -460,18 +461,53 @@ export default function PipelineEditor({ onClose }) {
 
   // ── Keyboard ─────────────────────────────────────────────────
 
+  // Leaving the canvas for the overview. Resets every piece of per-pipeline
+  // editing state so the next pipeline always opens clean.
+  const goToOverview = useCallback(() => {
+    setPipeline(null)
+    setSelectedPipelineId(null)
+    setShowPresets(true)
+    setDirty(false)
+    setSelectedStageId(null)
+    setSelectedTransitionId(null)
+    setEdgeInProgress(null)
+    setShowVarDialog(false)
+    setShowUnsavedDialog(false)
+    setActionError('')
+  }, [])
+
+  // Esc and the toolbar back button share this guard: unsaved edits are never
+  // dropped without asking.
+  const requestBack = useCallback(() => {
+    if (dirty) setShowUnsavedDialog(true)
+    else goToOverview()
+  }, [dirty, goToOverview])
+
+  const saveAndLeave = useCallback(async () => {
+    const updated = await handleSave()
+    if (updated) goToOverview()
+    else setShowUnsavedDialog(false) // save failed: stay, edits + error stay visible
+  }, [handleSave, goToOverview])
+
   useEffect(() => {
     const handler = (e) => {
       if (e.key === 'Escape') {
-        if (selectedStageId || selectedTransitionId) {
+        // Escape steps back ONE layer per press, innermost first. The App-level
+        // Escape stack stands aside while the editor is mounted (see App.jsx).
+        if (document.querySelector('[data-ive-popover]')) return
+        if (showUnsavedDialog) setShowUnsavedDialog(false)
+        else if (showVarDialog) setShowVarDialog(false)
+        else if (selectedRunDetailId) setSelectedRunDetailId(null)
+        else if (e.target?.closest?.('input, textarea, select')) e.target.blur()
+        else if (edgeInProgress) setEdgeInProgress(null)
+        else if (selectedStageId || selectedTransitionId) {
           setSelectedStageId(null)
           setSelectedTransitionId(null)
-        } else if (edgeInProgress) {
-          setEdgeInProgress(null)
-        } else {
-          onClose()
-        }
+        } else if (pipeline) requestBack()
+        else onClose()
+        e.preventDefault()
         e.stopPropagation()
+        return
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault()
@@ -488,7 +524,7 @@ export default function PipelineEditor({ onClose }) {
     }
     window.addEventListener('keydown', handler, true)
     return () => window.removeEventListener('keydown', handler, true)
-  }, [selectedStageId, selectedTransitionId, edgeInProgress, onClose, handleSave, deleteStage, deleteTransition])
+  }, [pipeline, selectedStageId, selectedTransitionId, edgeInProgress, showVarDialog, showUnsavedDialog, selectedRunDetailId, requestBack, onClose, handleSave, deleteStage, deleteTransition])
 
   // ── Render Helpers ───────────────────────────────────────────
 
@@ -559,8 +595,8 @@ export default function PipelineEditor({ onClose }) {
 
   if (!pipeline && showPresets) {
     return (
-      <div className="fixed inset-0 z-50 bg-x-scrim backdrop-blur-[4px] flex flex-col" onClick={onClose}>
-        <div className="flex-1 flex flex-col m-4 x-panel shadow-x-3 overflow-hidden" onClick={(e) => e.stopPropagation()}>
+      <div data-pipeline-editor className="fixed inset-0 z-50 bg-x-scrim backdrop-blur-[4px] flex flex-col" onClick={onClose}>
+        <div data-pipeline-view="overview" className="flex-1 flex flex-col m-4 x-panel shadow-x-3 overflow-hidden" onClick={(e) => e.stopPropagation()}>
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-3 border-b border-x-line">
             <div className="flex items-center gap-2">
@@ -648,8 +684,8 @@ export default function PipelineEditor({ onClose }) {
   const selectedTransition = pipeline.transitions.find((t) => t.id === selectedTransitionId)
 
   return (
-    <div className="fixed inset-0 z-50 bg-x-scrim backdrop-blur-[4px] flex flex-col" onClick={onClose}>
-      <div className="flex-1 flex flex-col m-3 x-panel shadow-x-3 overflow-hidden" onClick={(e) => e.stopPropagation()}>
+    <div data-pipeline-editor className="fixed inset-0 z-50 bg-x-scrim backdrop-blur-[4px] flex flex-col" onClick={onClose}>
+      <div data-pipeline-view="canvas" className="flex-1 flex flex-col m-3 x-panel shadow-x-3 overflow-hidden" onClick={(e) => e.stopPropagation()}>
 
         {actionError && <div role="alert" className="border-b border-x-line px-4 py-2 text-sm text-x-accent-ink">{actionError}</div>}
         <div className="border-b border-x-line px-4 py-2 text-xs text-x-muted">Connect steps with arrows. A condition chooses what happens after a check. Pause waits before the next step; Stop cancels active work. Each loop has a cycle limit.</div>
@@ -657,11 +693,12 @@ export default function PipelineEditor({ onClose }) {
         {/* ── Toolbar ────────────────────────────── */}
         <div className="flex items-center justify-between px-4 py-2 border-b border-x-line bg-x-surface-2">
           <div className="flex items-center gap-3">
-            <button onClick={() => { setPipeline(null); setSelectedPipelineId(null); setShowPresets(true) }}
+            <button data-pipeline-back onClick={requestBack}
               className="p-1 rounded-md text-x-muted hover:text-x-ink hover:bg-x-hover transition-colors duration-[80ms]" title="Back to list">
               <RotateCcw size={14} />
             </button>
             <input
+              data-pipeline-name
               value={pipeline.name}
               onChange={(e) => { setPipeline((p) => ({ ...p, name: e.target.value })); setDirty(true) }}
               className="bg-transparent text-sm font-semibold text-x-ink border-none outline-none w-52"
@@ -696,7 +733,7 @@ export default function PipelineEditor({ onClose }) {
                 <button onClick={handleCancelRun} disabled={acting} className="flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border border-x-line text-x-muted disabled:opacity-40"><Square size={12} /> Stop</button>
               </>
             ) : !activeRun || activeRun.status !== 'running' ? (
-              <button onClick={handleStartRun} disabled={acting || !pipeline.stages?.length} title={dirty ? 'Save your changes and start this workflow' : 'Start this workflow'}
+              <button data-pipeline-run onClick={handleStartRun} disabled={acting || !pipeline.stages?.length} title={dirty ? 'Save your changes and start this workflow' : 'Start this workflow'}
                 className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-x-good/10 text-x-good hover:bg-x-good/15 border border-x-good/30 hover:border-x-good/45 rounded-md transition-colors duration-[80ms] ease-x">
                 <Play size={12} /> {acting ? 'Starting…' : dirty ? 'Save & Run' : 'Run'}
               </button>
@@ -811,6 +848,8 @@ export default function PipelineEditor({ onClose }) {
                 return (
                   <div
                     key={stage.id}
+                    data-pipeline-stage={stage.id}
+                    data-selected={isSelected ? 'true' : undefined}
                     className="absolute select-none transition-colors duration-[80ms] ease-x"
                     style={{
                       left: stage.position.x,
@@ -861,6 +900,7 @@ export default function PipelineEditor({ onClose }) {
 
                     {/* Input port (left) */}
                     <div
+                      data-pipeline-port="in"
                       className="absolute w-3 h-3 rounded-full border-2 cursor-crosshair transition-colors duration-[80ms]"
                       style={{
                         left: -6, top: NODE_H / 2 - 6,
@@ -871,6 +911,7 @@ export default function PipelineEditor({ onClose }) {
 
                     {/* Output port (right) */}
                     <div
+                      data-pipeline-port="out"
                       className="absolute w-3 h-3 rounded-full border-2 cursor-crosshair transition-colors duration-[80ms]"
                       style={{
                         right: -6, top: NODE_H / 2 - 6,
@@ -927,9 +968,29 @@ export default function PipelineEditor({ onClose }) {
           </div>
         </div>
 
+        {/* Unsaved changes prompt (Esc = cancel) */}
+        {showUnsavedDialog && (
+          <div data-pipeline-unsaved-dialog role="dialog" aria-modal="true" aria-label="Unsaved changes"
+            className="absolute inset-0 z-20 flex items-center justify-center bg-x-scrim backdrop-blur-[4px]"
+            onClick={() => setShowUnsavedDialog(false)}>
+            <div className="w-96 p-4 x-panel shadow-x-3" onClick={(e) => e.stopPropagation()}>
+              <h3 className="text-sm font-semibold text-x-ink mb-1">Save changes first?</h3>
+              <p className="text-xs text-x-muted mb-4">This pipeline has unsaved changes. Save them before going back, or discard them.</p>
+              <div className="flex justify-end gap-2">
+                <button data-unsaved-action="cancel" onClick={() => setShowUnsavedDialog(false)}
+                  className="px-3 py-1.5 text-xs text-x-muted hover:text-x-ink">Cancel</button>
+                <button data-unsaved-action="discard" onClick={goToOverview}
+                  className="px-3 py-1.5 text-xs rounded-md border border-x-line text-x-ink-secondary hover:bg-x-hover">Discard</button>
+                <button data-unsaved-action="save" autoFocus onClick={saveAndLeave}
+                  className="px-3 py-1.5 text-xs font-medium bg-x-accent hover:bg-x-accent-ink text-x-on-accent rounded-md">Save</button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Variable input dialog */}
         {showVarDialog && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-x-scrim backdrop-blur-[4px]"
+          <div data-pipeline-var-dialog className="absolute inset-0 z-10 flex items-center justify-center bg-x-scrim backdrop-blur-[4px]"
             onClick={() => setShowVarDialog(false)}>
             <div className="w-96 p-4 x-panel shadow-x-3"
               onClick={(e) => e.stopPropagation()}>
