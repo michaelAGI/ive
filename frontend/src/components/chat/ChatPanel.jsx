@@ -2,6 +2,7 @@ import CommandQueue from './CommandQueue'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import SessionContextNotice from '../session/SessionContextNotice'
+import FirstSessionHint from '../onboarding/FirstSessionHint'
 import SessionBrief from '../session/SessionBrief'
 import { unwrapMessage, presentText } from '../../lib/sessionBrief'
 import PermissionModePicker from './PermissionModePicker'
@@ -4530,6 +4531,7 @@ export default function ChatPanel({ sessionId, onToggleTerminal, onOpenTerminal 
       onDrop={handleDrop}
     >
       {(inGrid || phone) && <SessionBrief key={sessionId} sessionId={sessionId} onOpenReview={()=>{useStore.getState().goSession(sessionId);window.dispatchEvent(new CustomEvent('open-panel',{detail:'review'}))}} onOpenPanel={panel=>window.dispatchEvent(new CustomEvent('open-panel',{detail:panel}))} />}
+      {!inGrid && <FirstSessionHint sessionId={sessionId} />}
       <SessionContextNotice session={session} runtime={runtimeDetails} />
       {/* ⌘F: find in this chat (own component, see components/find). */}
       <ChatFindBar sessionId={sessionId} scrollRef={scrollContainerRef} focusComposer={focusChatComposer} onBeforeNavigate={handleFindNavigate} />

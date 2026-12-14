@@ -746,10 +746,10 @@ export default function App() {
   // Listen for custom events from sidebar buttons and notifications. Kept
   // below state declarations so toggles use the current sidebar tab/open state.
   useEffect(() => {
-    const showGuide = () => {
+    const showGuide = (event) => {
       closeExclusivePanels()
       setMobileDrawerOpen(false)
-      onboarding.show()
+      onboarding.show(event.detail?.step)
     }
     window.addEventListener('open-onboarding', showGuide)
     return () => window.removeEventListener('open-onboarding', showGuide)
@@ -1670,8 +1670,12 @@ export default function App() {
           )}
           {showGlobalLogs && <PanelBoundary onClose={() => setShowGlobalLogs(false)}><GlobalLogsPanel onClose={() => setShowGlobalLogs(false)} /></PanelBoundary>}
           {onboarding.open && (
-            <InteractiveOnboarding profile={onboarding.profile} onFinish={onboarding.finish} onPause={onboarding.pause} onNavigate={(destination, detail = {}) => {
+            <InteractiveOnboarding profile={onboarding.profile} startAtAgent={onboarding.startAtAgent} onFinish={onboarding.finish} onNavigate={(destination, detail = {}) => {
               closeExclusivePanels()
+              if (destination === 'first-chat') {
+                useExperienceMode.getState().prepareFirstChat(detail)
+                useStore.getState().goHome()
+              }
               if (destination === 'project') setShowWorkspacePicker(true)
               if (destination === 'accounts') setSettingsSection('accounts')
               if (destination === 'mac-power') setSettingsSection('mac-power')

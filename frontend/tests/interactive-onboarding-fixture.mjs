@@ -48,6 +48,8 @@ export async function createTourFixture(browser, options = {}) {
   const data = {
     macPower: options.macPower || { state: 'ready', battery_floor: 20, battery_percent: 100, lid_closed: false, lid_saver_active: false, lid_saver_supported: true, low_power_active: false, on_battery: false, paused_processes: 0, reason: null },
     settings: { ...(options.settings || {}) }, project,
+    accounts: clone(options.accounts || []),
+    available: clone(options.available || { claude: true, codex: true }),
     workspaces: clone(options.workspaces || []), sessions: clone(options.sessions || []),
     tasks: clone(options.tasks || []), runs: clone(options.runs || []), pipelines: clone(options.pipelines || []),
     messages: clone(options.messages || {}), pty: [], gridTemplates: clone(options.gridTemplates || []),
@@ -278,9 +280,24 @@ export async function createTourFixture(browser, options = {}) {
       if (path === '/mac-power/stop' && method === 'POST') { data.macPower = { ...data.macPower, state: 'ready', expires_at: undefined }; return reply(data.macPower) }
       if (path === '/mac-power/approval' && method === 'POST') return reply(data.macPower)
       if (path === '/mac-power/restart_helper' && method === 'POST') { data.macPower = { ...data.macPower, state: 'ready', reason: null, message: null, lid_saver_supported: true }; return reply(data.macPower) }
-      if (path === '/browse-folder' && method === 'POST') return reply({ path: project.path })
+      if (path === '/browse-folder' && method === 'POST') return options.cancelFolder ? reject('cancelled', 400) : reply({ path: project.path })
+      if (/^\/cli-info\/(claude|codex)\/login-status$/.test(path) && method === 'POST') {
+        return reply({ status: options.localStatus || 'signed_in' })
+      }
+      if (path === '/accounts' && method === 'POST') {
+        const account = { ...body, id: id('account'), status: 'login_required' }
+        data.accounts.push(account)
+        return reply(account, 201)
+      }
+      if (path.endsWith('/setup-browser') && method === 'POST') {
+        const account = required(data.accounts, path.split('/')[2], 'account')
+        if (options.loginFailure) return reject('Login unavailable', 400)
+        account.status = 'authenticating'
+        return reply({ ok: true, status: 'verification_pending' }, 202)
+      }
       if (path === '/workspaces' && method === 'POST') {
         const existing = data.workspaces.find((item) => item.path === body?.path)
+        if (body?.new_project_folder && (existing || options.existingPath === body.path)) return reject('Folder exists', 409)
         if (existing) return reply({ error: 'Workspace already connected', existing }, 409)
         if (!body?.path) return reject('A folder path is required', 400)
         const item = { id: id('workspace'), name: body.name || (body.path === project.path ? project.name : body.path.split('/').filter(Boolean).at(-1)), path: body.path, created_at: now(), default_worktree: 0 }
@@ -303,7 +320,7 @@ export async function createTourFixture(browser, options = {}) {
         // workspace/session state even if a cross-window event is lost.
         return reply({ ok: true })
       }
-      if (path === '/sessions' && method === 'POST') {
+      if ((path === '/sessions' || path === '/sessions/quick') && method === 'POST') {
         if (!data.workspaces.some((item) => item.id === body?.workspace_id)) return reject('Workspace does not exist', 404)
         const item = { id: id('session'), ...body, cli_type: body.cli_type || 'claude', model: body.model || 'sonnet', status: 'idle', agentState: 'idle', pty_alive: false, session_type: body.session_type || 'worker', created_at: now(), archived: 0, tags: body.tags || [], attention: null }
         data.sessions.push(item); data.messages[item.id] = []
@@ -423,7 +440,14 @@ export async function createTourFixture(browser, options = {}) {
     if (path.startsWith('/settings/')) return reply({ value: data.settings[decodeURIComponent(path.slice('/settings/'.length))] ?? null })
     if (path === '/extensions') return reply({ edition: 'integrated-dev', extensions: [{ id: 'sandbox' }] })
     if (path === '/cli-info/features') return reply(cliFeatures)
-    if (path === '/cli-info') return reply({ available_clis: { claude: true, codex: true }, version: 'isolated-fixture' })
+    if (path === '/cli-info') return reply({ available_clis: data.available, version: 'isolated-fixture' })
+    if (path === '/accounts') return reply(data.accounts)
+    if (path.endsWith('/auth-status')) {
+      const account = required(data.accounts, path.split('/')[2], 'account')
+      if (!options.holdLogin) Object.assign(account, { status: 'active', credentials_verified_at: now(), credentials_present: true })
+      return reply({ account_id: account.id, cli_type: account.cli_type, account_status: account.status,
+        credentials_verified: account.status === 'active', credentials_verified_at: account.credentials_verified_at })
+    }
     if (path === '/cli-profiles') return reply(Object.values(cliFeatures.profiles || {}))
     if (path === '/model-providers') return reply({ providers: [], health: [] })
     if (path === '/runtime/status') return reply({ multiplayer: { enabled: false }, tunnel: { running: false } })

@@ -58,14 +58,14 @@ export function taskNextStep(task, run) {
   if (run?.status === 'completed') return { label: 'Run completed', detail: 'Inspect the reports and task status in the full task details.', step: 4 }
   return { label: 'Ready to plan', detail: 'Prepare a plan and review it before implementation starts.', step: 0 }
 }
-export async function connectProject(project) {
+export async function connectProject(project, { newFolder = false } = {}) {
   const store = useStore.getState()
-  let workspace = store.workspaces.find((ws) => ws.id === project.workspace_id || ws.path === project.path)
+  let workspace = !newFolder && store.workspaces.find((ws) => ws.id === project.workspace_id || ws.path === project.path)
   let created = false
   if (!workspace) {
-    try { workspace = await api.createWorkspace(project.path); created = true }
+    try { workspace = await api.createWorkspace(project.path, undefined, { newFolder }); created = true }
     catch (error) {
-      if (error.status !== 409 || !error.body?.existing?.id) throw error
+      if (newFolder || error.status !== 409 || !error.body?.existing?.id) throw error
       const all = await api.getWorkspaces()
       useStore.getState().setWorkspaces(all)
       workspace = all.find((ws) => ws.id === error.body.existing.id)

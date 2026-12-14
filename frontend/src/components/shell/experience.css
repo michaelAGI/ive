@@ -20,7 +20,7 @@
 .ive-chat-home-heading { margin:0 0 28px; font-size:clamp(25px,3vw,34px); font-weight:550; line-height:1.2; letter-spacing:-.9px; color:var(--x-ink); }
 .ive-chat-home .ive-home-date { margin-bottom:12px; }
 .ive-chat-home .ive-home-composer { border-radius:18px; border:1px solid var(--x-line-strong); background:var(--x-bg); box-shadow:0 4px 22px #00000005; }
-.ive-chat-home .ive-home-composer textarea { font-size:15px; line-height:1.65; min-height:110px; padding:20px; }
+.ive-chat-home .ive-home-composer textarea { font-size:15px; line-height:1.65; min-height:110px; max-height: min(320px, 52dvh); padding:20px; field-sizing:content; }
 .ive-chat-home .ive-home-composer-row { padding:10px 14px 14px; gap:8px; flex-wrap:wrap; }
 .ive-chat-assistant { display:flex; gap:3px; padding:3px; border-radius:8px; background:var(--x-surface); }
 .ive-chat-assistant button { padding:6px 12px; border-radius:6px; font-size:12px; color:var(--x-muted); }

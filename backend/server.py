@@ -7214,6 +7214,18 @@ async def create_workspace(request: web.Request) -> web.Response:
         # A bare "my-project" / "Desktop/x" must never resolve against the
         # server's cwd — anchor relative paths at the user's home.
         expanded = os.path.join(os.path.expanduser("~"), expanded)
+    if body.get("new_project_folder") is True:
+        # A first project must never reuse somebody's existing folder, even
+        # when another process creates that name between selection and submit.
+        try:
+            os.mkdir(expanded)
+        except FileExistsError:
+            return web.json_response({"error": "folder already exists", "code": "folder_exists"}, status=409)
+        except OSError as e:
+            denied = _tcc_denied_response(expanded, e)
+            if denied is not None:
+                return denied
+            return web.json_response({"error": "could not create project folder"}, status=400)
     is_dir = os.path.isdir(expanded)
     if not is_dir:
         # isdir() swallows EPERM; stat() tells a macOS refusal from a missing folder.
@@ -9321,7 +9333,7 @@ async def ensure_quick_workspace(request: web.Request) -> web.Response:
 
 
 async def create_quick_session(request: web.Request) -> web.Response:
-    """POST /api/sessions/quick {cli_type?, model?, name?, auto_start?, workspace_id?}.
+    """POST /api/sessions/quick {cli_type?, model?, name?, auto_start?, workspace_id?, account_id?}.
 
     Without workspace_id (or with the quick workspace) the session starts in
     the quick start root; with a project workspace_id it starts in that project.
@@ -9345,6 +9357,22 @@ async def create_quick_session(request: web.Request) -> web.Response:
     db = await get_db()
     try:
         project = None
+        account_id = body.get("account_id")
+        if account_id is not None:
+            # Only a verified, matching OAuth account can replace the local
+            # login. Never fall back to another identity on a stale selection.
+            if not isinstance(account_id, str) or not account_id.strip():
+                return web.json_response({"error": "invalid account"}, status=400)
+            row = await (await db.execute(
+                "SELECT cli_type FROM accounts WHERE id = ? AND type = 'oauth' "
+                "AND status = 'active' AND credentials_verified_at IS NOT NULL", (account_id,)
+            )).fetchone()
+            if not row or row["cli_type"] != body.get("cli_type"):
+                return web.json_response({"error": "Please sign in again or choose another account."}, status=409)
+            from account_sandbox import verify_account_credentials
+            verification = await asyncio.to_thread(verify_account_credentials, account_id, row["cli_type"])
+            if not verification.get("verified"):
+                return web.json_response({"error": "Please sign in again or choose another account."}, status=409)
         if target_id and not _quick_start.is_quick_workspace_cached(target_id):
             if not _workspace_visible_to_auth(target_id, get_auth(request)):
                 return web.json_response({"error": "workspace not found"}, status=404)
@@ -9390,6 +9418,8 @@ async def create_quick_session(request: web.Request) -> web.Response:
             session_body[key] = body[key].strip()
     if "auto_start" in body:
         session_body["auto_start"] = bool(body["auto_start"])
+    if account_id:
+        session_body["account_id"] = account_id
     return await create_session(_QuickJsonRequest(request, session_body))
 
 
@@ -24624,6 +24654,41 @@ async def _registered_cli_availability() -> dict[str, bool]:
     return cli_availability_from_providers(providers)
 
 
+async def local_agent_login_status(request: web.Request) -> web.Response:
+    """Check the selected CLI on explicit request. Only return the exit verdict."""
+    denied = _local_owner_only(request)
+    if denied is not None:
+        return denied
+    cli = request.match_info["cli_type"]
+    args = {"claude": ("auth", "status"), "codex": ("login", "status")}.get(cli)
+    if not args or not is_active_cli(cli):
+        return web.json_response({"error": "unsupported agent"}, status=400)
+    binary = shutil.which(cli)
+    if not binary:
+        return web.json_response({"status": "missing"})
+    # Status output can contain an email, organization or login details.
+    # Keep it out of the webview and logs. A check must never launch a login.
+    from ive_cli_profile import runtime_home_for_cli
+    home = runtime_home_for_cli(cli)
+    if home != _Path.home():
+        return web.json_response({"status": "unknown"})
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary, *args, cwd=str(home),
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            code = await asyncio.wait_for(proc.wait(), timeout=8)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+    except (OSError, asyncio.TimeoutError):
+        return web.json_response({"status": "unknown"})
+    return web.json_response({"status": {0: "signed_in", 1: "signed_out"}.get(code, "unknown")})
+
+
 async def get_cli_info(request: web.Request) -> web.Response:
     from cli_session import build_feature_matrix
 
@@ -34980,6 +35045,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/sessions/{id}/pop-out", pop_out_session)
 
     app.router.add_get("/api/cli-info", get_cli_info)
+    app.router.add_post("/api/cli-info/{cli_type}/login-status", _owner(local_agent_login_status))
     app.router.add_get("/api/cli-info/features", get_cli_feature_matrix)
 
     # App settings + experimental feature flags.

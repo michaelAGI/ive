@@ -167,6 +167,31 @@ class QuickStartTests(unittest.IsolatedAsyncioTestCase):
                          ("Fix login", "gemini", "x"))
         self.broadcast.assert_any_await({"type": "session_created", "session": second})
 
+    async def test_first_chat_uses_only_the_chosen_verified_account(self):
+        await self.db.execute(
+            """INSERT INTO accounts (id, name, type, cli_type, status, credentials_verified_at)
+               VALUES ('selected', 'Selected', 'oauth', 'claude', 'active', '2026-01-02'),
+                      ('pending', 'Pending', 'oauth', 'claude', 'authenticating', NULL)""")
+        await self.db.commit()
+        with patch("account_sandbox.verify_account_credentials", return_value={"verified": False}) as verify:
+            for value, cli, expected in [
+                ([], "claude", 400), ("", "claude", 400), ("missing", "claude", 409),
+                ("pending", "claude", 409), ("selected", "codex", 409), ("selected", "claude", 409),
+            ]:
+                response = await self.server.create_quick_session(FakeRequest({
+                    "cli_type": cli, "account_id": value, "auto_start": False,
+                }))
+                self.assertEqual(response.status, expected)
+            verify.assert_called_once_with("selected", "claude")
+            for table in ("workspaces", "sessions"):
+                self.assertEqual((await (await self.db.execute(f"SELECT COUNT(*) FROM {table}")).fetchone())[0], 0)
+            verify.return_value = {"verified": True}
+            session = await self.quick_session(cli_type="claude", account_id="selected", auto_start=False)
+            config = await self.server.get_session_config(session["id"])
+            self.assertEqual(config["account_id"], "selected")
+            local = await self.quick_session(cli_type="claude", auto_start=False)
+            self.assertIsNone((await self.server.get_session_config(local["id"]))["account_id"])
+
     async def test_quick_session_passes_permission_mode_and_effort(self):
         # The Home composer chooses permissions and effort before the session
         # exists; both reach create_session and are validated per CLI profile.

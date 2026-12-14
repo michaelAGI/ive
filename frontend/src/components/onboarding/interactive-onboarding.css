@@ -9,18 +9,29 @@
   background: var(--x-scrim);
   overscroll-behavior: contain;
 }
+.ive-welcome-cat {
+  --cat-fur: #fffcf6;
+  --cat-ink: #342d41;
+  --cat-blush: #ffabb7;
+  --cat-patch: color-mix(in srgb, var(--x-accent) 48%, var(--cat-fur));
+}
 .ive-welcome {
-  --gutter: 30px;
+  --gutter: 32px;
   position: relative;
   box-sizing: border-box;
-  width: min(546px, 100%);
+  width: min(584px, 100%);
+  padding-bottom: 24px;
   min-width: 0;
   max-height: calc(100dvh - 40px);
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--x-line-strong);
   border-radius: 18px;
-  background: var(--x-surface);
+  background:
+    linear-gradient(transparent, var(--x-surface) 202px),
+    radial-gradient(ellipse 66% 195px at 82% 0, color-mix(in srgb, var(--x-magenta, #ff98c7) 15%, transparent), transparent),
+    radial-gradient(ellipse 78% 230px at 22% 0, color-mix(in srgb, var(--x-accent) 17%, transparent), transparent),
+    var(--x-surface);
   color: var(--x-ink);
   box-shadow: var(--x-shadow-3), 0 20px 70px #080f2426;
   font: 14px/1.5 var(--font-sans);
@@ -50,19 +61,10 @@
 
 /* The cat peeks over the miniature terminal and picks up its accent. */
 .ive-welcome-preview {
-  --cat-fur: #fffcf6;
-  --cat-ink: #342d41;
-  --cat-blush: #ffabb7;
-  --cat-patch: color-mix(in srgb, var(--x-accent) 48%, var(--cat-fur));
   position: relative;
   display: grid;
   justify-items: center;
-  padding: 24px var(--gutter) 20px;
-  background:
-    linear-gradient(transparent 62%, var(--x-surface)),
-    radial-gradient(ellipse at 68% 0, color-mix(in srgb, var(--x-magenta, #ff98c7) 24%, transparent), transparent 58%),
-    radial-gradient(ellipse at 26% 4%, color-mix(in srgb, var(--x-accent) 20%, transparent), transparent 68%),
-    var(--x-tint);
+  padding: 8px var(--gutter) 18px;
 }
 .ive-welcome-cat { z-index: 1; width: 110px; margin-bottom: -13px; transform-origin: 50% 90%; }
 .ive-welcome-eyes { transform-origin: 50% 42px; }
@@ -181,16 +183,6 @@
 .ive-welcome-steps li > svg { flex: 0 0 auto; margin-top: 1px; color: var(--x-accent); }
 .ive-welcome h2 { margin: 0; font: 550 14px/1.5 var(--font-sans); }
 .ive-welcome-steps p { margin: 2px 0 0; color: var(--x-muted); font-size: 13px; }
-.ive-welcome-steps button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  color: var(--x-link);
-  font-weight: 500;
-  font-size: 13px;
-}
-.ive-welcome-steps button:hover { text-decoration: underline; }
 .ive-welcome-footer {
   display: flex;
   align-items: center;
@@ -213,9 +205,6 @@
 .ive-welcome-primary:hover { filter: brightness(.95); }
 .ive-welcome-footer .ive-welcome-back { padding-inline: 0; }
 .ive-welcome-back:hover { color: var(--x-link); }
-.ive-welcome-progress { display: flex; justify-content: center; gap: 5px; padding: 16px 0 20px; }
-.ive-welcome-progress span { height: 5px; width: 5px; border-radius: 4px; background: var(--x-line-strong); }
-.ive-welcome-progress span.active { width: 16px; background: var(--x-accent); }
 .ive-welcome-error { margin: 0 var(--gutter) 20px; color: var(--x-danger); font-size: 13px; }
 .ive-welcome-error p { margin: 0 0 8px; }
 .ive-welcome-error > div { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -241,7 +230,6 @@
   .ive-welcome-cat { width: 82px; margin-bottom: -10px; }
   .ive-welcome-prompt { height: 44px; }
   .ive-welcome-steps, .ive-welcome-colors { margin-block: 16px; }
-  .ive-welcome-progress { padding-block: 12px; }
 }
 @media (max-width: 375px) {
   .ive-welcome-custom { margin-top: 10px; gap: 6px; }
@@ -250,14 +238,13 @@
 }
 @media (max-width: 539px) and (max-height: 700px) {
   .ive-welcome:has(.ive-welcome-steps) .ive-welcome-preview { display: none; }
-  .ive-welcome:has(.ive-welcome-steps) .ive-welcome-heading { padding-top: 24px; }
+
   .ive-welcome-steps { gap: 10px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .ive-welcome-cat { animation: ive-peek .46s ease-out; }
   .ive-welcome-eyes { animation: ive-blink .22s .58s; }
   .ive-welcome-schemes label { transition: transform .16s ease; }
-  .ive-welcome-progress span { transition: width .2s ease; }
   @media (hover: hover) {
     .ive-welcome-schemes label:hover { transform: translateY(-2px); }
   }

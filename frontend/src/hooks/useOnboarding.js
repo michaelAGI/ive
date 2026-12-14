@@ -10,6 +10,7 @@ function browserStorage() {
 
 export default function useOnboarding() {
   const [open, setOpen] = useState(false)
+  const [startAtAgent, setStartAtAgent] = useState(false)
   const [profile, setProfile] = useState({ owner: false, name: '', known: false })
   const dismissed = useRef(false)
 
@@ -57,7 +58,7 @@ export default function useOnboarding() {
     setOpen(false)
   }, [profile])
 
-  const show = useCallback(() => setOpen(true), [])
+  const show = useCallback((step) => { setStartAtAgent(step === 'agent'); setOpen(true) }, [])
   const pause = useCallback(() => { dismissed.current = true; setOpen(false) }, [])
-  return { open, profile, finish, show, pause }
+  return { open, profile, finish, show, pause, startAtAgent }
 }

@@ -1,22 +1,58 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, ArrowRight, FolderOpen, MessageSquare, Bot, Laptop, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, FolderOpen, Laptop, MessageSquare, Users, X } from 'lucide-react'
+import useExperienceMode from '../../state/experienceMode'
 import WelcomeColors from './WelcomeColors'
-import WelcomePreview from './WelcomePreview'
+import WelcomePreview, { WelcomeCat } from './WelcomePreview'
+import WelcomeAgent from './WelcomeAgent'
+import useWelcomeAgent from './useWelcomeAgent'
+import WelcomeProject, { useWelcomeProject } from './WelcomeProject'
+import WelcomeSession, { useFirstMessage } from './WelcomeSession'
 import './interactive-onboarding.css'
+import './welcome-setup.css'
 
-// The first launch explains the first task, without creating practice sessions,
-// sending prompts, or requiring a tour through advanced features.
-export default function InteractiveOnboarding({ profile, onFinish, onNavigate }) {
+const ownerSteps = ['Farben', 'Agent', 'Projekt', 'Session']
+const guestSteps = ['Farben', 'Zusammenarbeit']
+
+function GuideProgress({ steps, step }) {
+  return <ol className="ive-setup-progress" aria-label={`Schritt ${step + 1} von ${steps.length}`}>
+    {steps.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}
+      className={index < step ? 'complete' : ''}>
+      <span>{index < step ? <Check size={12} strokeWidth={2.8} /> : index + 1}</span>{label}
+    </li>)}
+  </ol>
+}
+
+function SharedProject() {
+  return <ol className="ive-welcome-steps">
+    {[
+      [FolderOpen, 'Projekt ansehen', 'Öffne einen Ordner, der mit dir geteilt wurde.'],
+      [MessageSquare, 'Session öffnen', 'Jede Session hat ihren eigenen Chat. Lies nach, welche Aufgabe der Agent bearbeitet und was er geändert hat.'],
+      [Users, 'Zusammenarbeiten', 'Was du schreiben oder bearbeiten kannst, hängt von deiner Freigabe ab.'],
+    ].map(([Icon, title, copy]) => <li key={title}>
+      <Icon size={20} aria-hidden="true" /><div><h2>{title}</h2><p>{copy}</p></div>
+    </li>)}
+  </ol>
+}
+
+export default function InteractiveOnboarding({ profile, startAtAgent, onFinish, onNavigate }) {
   const panel = useRef(null)
   const primary = useRef(null)
   const retry = useRef(null)
   const busy = useRef(false)
-  const [setup, setSetup] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(false)
-  const [pendingAction, setPendingAction] = useState(null)
   const owner = profile.owner
+  const reconnect = owner && startAtAgent
+  const [step, setStep] = useState(reconnect ? 1 : 0)
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(null)
+  const [original] = useState(() => useExperienceMode.getState().homeDraft)
+  const [project, setProject] = useState(null)
+  const agent = useWelcomeAgent(owner && step === 1)
+  const picker = useWelcomeProject(owner && step === 2, agent.ready)
+  const messageFor = useFirstMessage(original)
+  const message = project && messageFor(project)
+  const locked = saving || picker.busy
+  const steps = owner ? ownerSteps : guestSteps
 
   useLayoutEffect(() => {
     const previous = document.activeElement
@@ -30,113 +66,129 @@ export default function InteractiveOnboarding({ profile, onFinish, onNavigate })
   }, [])
 
   useLayoutEffect(() => {
-    // Keep the start of each step visible in short windows.
     const dialog = panel.current
     dialog.scrollTop = 0
-    const target = dialog.scrollHeight > dialog.clientHeight ? dialog : primary.current
+    const target = step || dialog.scrollHeight > dialog.clientHeight ? dialog : primary.current
     target.focus({ preventScroll: true })
-  }, [setup])
+  }, [step])
 
   useLayoutEffect(() => {
-    if (error) retry.current?.focus()
-  }, [error])
+    if (failed) retry.current?.focus()
+  }, [failed])
 
-  const showSetup = (next) => {
-    setError(false)
-    setSetup(next)
+  const go = next => {
+    setFailed(null)
+    setStep(next)
   }
 
-  const finish = async (destination = null, localOnly = false) => {
-    if (busy.current) return
+  const finish = async (destination = null, detail = {}, localOnly = false) => {
+    if (busy.current || locked) return
     busy.current = true
     setSaving(true)
-    setError(false)
-    setPendingAction(destination)
+    setFailed(null)
     try {
       await onFinish({ name: profile.name || '', skip: !destination, localOnly })
-      if (destination) onNavigate(destination)
     } catch {
-      setError(true)
+      setFailed({ destination, detail })
+      return
     } finally {
       busy.current = false
       setSaving(false)
     }
+    if (destination) onNavigate(destination, detail)
   }
 
-  const handleKeyDown = (event) => {
+  const next = async () => {
+    if (locked) return
+    if (!step) return go(1)
+    if (!owner) return finish('home')
+    if (reconnect) {
+      if (!agent.ready) return finish()
+      return finish('first-chat', {
+        provider: agent.cli, accountId: agent.accountId, ready: true,
+        workspaceId: useExperienceMode.getState().workspaceId, text: original,
+      })
+    }
+    if (step === 1) return go(2)
+    if (step === 2) {
+      const confirmed = await picker.confirm()
+      if (confirmed) { setProject(confirmed); go(3) }
+      return
+    }
+    return finish('first-chat', {
+      provider: agent.cli, accountId: agent.accountId, ready: agent.ready,
+      workspaceId: project.id, text: message.text,
+    })
+  }
+
+  const handleKeyDown = event => {
     event.stopPropagation()
     if (event.key === 'Escape') {
       event.preventDefault()
       finish()
     }
     if (event.key !== 'Tab') return
+    // Include just the active radio in each group and the controls of open
+    // disclosures. Safari otherwise skips buttons in its default Tab cycle.
     const items = [...panel.current.querySelectorAll(
-      'button:enabled, input[type="radio"]:checked:enabled, input[type="color"]:enabled',
-    )]
-      .filter((item) => item.getClientRects().length)
-    if (!items.length) { event.preventDefault(); return }
-    // Safari's default Tab policy skips buttons. Own the full cycle so the
-    // same controls stay reachable in the Mac WebView and other browsers.
+      'button:enabled, a[href], summary, textarea:enabled, select:enabled, input:enabled:not([type="radio"]), input[type="radio"]:checked:enabled',
+    )].filter(item => item.getClientRects().length)
     event.preventDefault()
+    if (!items.length) return
     const index = items.indexOf(document.activeElement)
-    const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0)
+    const target = index < 0 ? (event.shiftKey ? items.length - 1 : 0)
       : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length
-    items[next].focus()
+    items[target].focus()
   }
 
   const greeting = profile.name?.trim() ? `Hallo, ${profile.name.trim()}!` : 'Schön, dass du da bist!'
-  const steps = owner ? [
-    [FolderOpen, 'Projekt öffnen', 'Wähle deinen Projektordner aus.'],
-    [Bot, 'KI wählen', 'Nutze Claude oder Codex mit deinem eigenen Konto.', 'accounts', 'KI einrichten'],
-    [MessageSquare, 'Frag einfach drauflos', 'Lass dir eine Datei erklären oder beschreibe deine Idee.'],
-    [Laptop, 'Unterwegs weiterarbeiten', 'Wenn du magst, bleibt dein Mac zugeklappt wach. So erreichst du deine Terminals auch vom iPhone.', 'mac-power', 'Deckel-zu-Modus'],
-  ] : [
-    [FolderOpen, 'Projekt ansehen', 'Öffne ein Projekt, das mit dir geteilt wurde.'],
-    [MessageSquare, 'Dialog öffnen', 'Lies die Unterhaltung und sieh, woran die KI arbeitet.'],
-    [Bot, 'Zusammenarbeiten', 'Was du bearbeiten kannst, hängt von deinem freigegebenen Zugang ab.'],
-  ]
+  const [title, description] = !owner && step ? ['Gemeinsam loslegen', 'Hier findest du deine geteilten Projekte und Chats.'] : [
+    ['Willkommen bei IVE', owner ? 'Wir richten deinen ersten KI-Chat zum Coden ein. Welche Farben passen zu dir?' : 'Welche Farben passen zu dir? Probier’s aus.'],
+    ['Wer soll mit dir coden?', 'Claude und Codex sind KI-Agenten. Du beschreibst eine Idee, dein Agent schreibt und testet den Code für dich.'],
+    ['Wo möchtest du anfangen?', 'Ein Projekt ist ein Ordner auf deinem Computer. Hier arbeitet dein Agent mit deinen Dateien.'],
+    ['Deine erste Session', 'Eine Session ist ein Chat zu einer Aufgabe. Du kannst ihn später fortsetzen oder für die nächste Idee eine neue Session öffnen.'],
+  ][step]
+  const trial = owner && step === 1 && !agent.ready
+  const action = reconnect ? 'Zurück zum Chat' : !step ? 'Weiter' : !owner ? 'Zur Übersicht' : step === 1 ? (agent.ready ? 'Weiter' : 'Erst ausprobieren')
+    : step === 2 ? picker.action : agent.ready ? 'Zum Chat' : 'Als Entwurf öffnen'
+  const disabled = locked || (owner && step === 1 && (agent.checking || agent.login?.phase === 'opening'))
+    || (step === 2 && picker.disabled) || (step === 3 && !message?.text.trim())
 
   return createPortal(
     <div className="ive-welcome-backdrop" lang="de" data-ive-onboarding onKeyDown={handleKeyDown}>
       <section ref={panel} className="ive-welcome" role="dialog" aria-modal="true" tabIndex={-1}
-        aria-labelledby="ive-welcome-title" aria-describedby="ive-welcome-description" aria-busy={saving}>
-        <button type="button" className="ive-welcome-close" aria-label="Einführung schließen" disabled={saving} onClick={() => finish()}><X size={18} /></button>
-        <WelcomePreview message={setup ? (owner ? 'Erkläre mir dieses Projekt.' : 'Was gibt’s Neues?') : greeting} />
-        <header className="ive-welcome-heading" aria-live="polite">
-          <h1 id="ive-welcome-title">{setup ? (owner ? 'Dein erster Chat' : 'Gemeinsam loslegen') : 'Willkommen bei IVE'}</h1>
-          <p id="ive-welcome-description">{setup
-            ? (owner ? 'Ein Ordner und eine Frage reichen für den Anfang.' : 'Hier findest du deine geteilten Projekte und Chats.')
-            : 'Welche Farben passen zu dir? Probier’s aus.'}</p>
-        </header>
-        {!setup ? <WelcomeColors disabled={saving} /> : <ol className="ive-welcome-steps">
-          {steps.map(([Icon, title, description, destination, action]) => <li key={title}>
-            <Icon size={20} strokeWidth={1.5} aria-hidden="true" />
-            <div>
-              <h2>{title}</h2>
-              <p>{description}</p>
-              {destination && <button type="button" disabled={saving} onClick={() => finish(destination)}>
-                {action}<ArrowRight size={13} aria-hidden="true" />
-              </button>}
-            </div>
-          </li>)}
-        </ol>}
-        {error && <div className="ive-welcome-error" role="alert">
+        data-guide-step={step} aria-labelledby="ive-welcome-title" aria-describedby="ive-welcome-description" aria-busy={locked}>
+        <button type="button" className="ive-welcome-close" aria-label="Einführung schließen" disabled={locked} onClick={() => finish()}><X size={18}/></button>
+        {reconnect ? <div className="ive-setup-progress">Anmeldung für deinen Entwurf</div> : <GuideProgress step={step} steps={steps} />}
+        <div key={step} className="ive-guide-page">
+          {!step && <WelcomePreview message={greeting} />}
+          <header className="ive-welcome-heading" aria-live="polite">
+            {!!step && <WelcomeCat />}
+            <h1 id="ive-welcome-title">{title}</h1>
+            <p id="ive-welcome-description">{description}</p>
+          </header>
+          {step === 0 && <WelcomeColors disabled={locked} />}
+          <fieldset className="ive-setup-content" disabled={locked}>
+            {step === 1 && (owner ? <WelcomeAgent agent={agent} onAccounts={() => finish('accounts')} /> : <SharedProject />)}
+            {step === 2 && <WelcomeProject project={picker} />}
+            {step === 3 && <WelcomeSession agent={agent} project={project} message={message} original={original} onAgent={() => go(1)} />}
+          </fieldset>
+        </div>
+        {failed && <div className="ive-welcome-error" role="alert">
           <p>Die Einführung konnte nicht als gelesen gespeichert werden.</p>
-          <div><button ref={retry} type="button" disabled={saving} onClick={() => finish(pendingAction)}>Erneut versuchen</button>
-          <button type="button" disabled={saving} onClick={() => finish(pendingAction, true)}>Ohne Speichern fortfahren</button></div>
+          <div><button ref={retry} type="button" disabled={locked} onClick={() => finish(failed.destination, failed.detail)}>Erneut versuchen</button>
+          <button type="button" disabled={locked} onClick={() => finish(failed.destination, failed.detail, true)}>Ohne Speichern fortfahren</button></div>
         </div>}
         <footer className="ive-welcome-footer">
-          {setup ? <button type="button" className="ive-welcome-back" disabled={saving} onClick={() => showSetup(false)}>
-            <ArrowLeft size={16} aria-hidden="true" />Zurück
+          {reconnect ? <span>Dein Entwurf bleibt erhalten.</span> : step ? <button type="button" className="ive-welcome-back" disabled={locked} onClick={() => go(step - 1)}>
+            <ArrowLeft size={16}/>Zurück
           </button> : <span>Du kannst die Farben jederzeit ändern.</span>}
-          <button ref={primary} type="button" className="ive-welcome-primary" disabled={saving}
-            onClick={() => setup ? finish(owner ? 'project' : 'home') : showSetup(true)}>
-            {saving ? 'Einen Moment …' : !setup ? 'Weiter' : owner ? 'Projekt öffnen' : 'Zur Übersicht'}<ArrowRight size={16} aria-hidden="true" />
+          <button ref={primary} type="button" className={'ive-welcome-primary' + (trial ? ' is-trial' : '')} disabled={disabled} onClick={next}>
+            {locked ? 'Einen Moment …' : action}<ArrowRight size={16} />
           </button>
         </footer>
-        <div className="ive-welcome-progress" role="img" aria-label={setup ? 'Schritt 2 von 2' : 'Schritt 1 von 2'}>
-          <span className={!setup ? 'active' : ''} /><span className={setup ? 'active' : ''} />
-        </div>
+        {step === 2 && <button type="button" className="ive-setup-link ive-power-link" disabled={locked}
+          onClick={() => finish('mac-power')}><Laptop size={14} />Deckel-zu-Modus</button>}
       </section>
     </div>, document.body,
   )

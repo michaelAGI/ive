@@ -1,0 +1,314 @@
+.ive-first-session {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  background: var(--x-tint);
+  color: var(--x-ink);
+  font-size: 13px;
+  line-height: 1.55;
+  border-bottom: 1px solid var(--x-line);
+}
+.ive-first-session .ive-welcome-cat { width: 52px; flex-shrink: 0; }
+.ive-first-session p { flex: 1; margin: 0; text-wrap: pretty; }
+.ive-first-session button { color: var(--x-link); padding-block: 8px; font-weight: 550; }
+.ive-first-session button:hover { text-decoration: underline; }
+@media (max-width: 550px) {
+  .ive-first-session { align-items: start; font-size: 12px; padding: 9px 12px; gap: 8px; }
+  .ive-first-session .ive-welcome-cat { display: none; }
+}
+.ive-setup-progress {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  gap: 10px;
+  margin: 0;
+  padding: 20px 60px 12px var(--gutter);
+}
+.ive-setup-progress li, .ive-setup-progress li span {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 6px;
+  color: var(--x-muted);
+}
+.ive-setup-progress li:not(:last-child) { flex: 1; }
+.ive-setup-progress li:not(:last-child)::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, currentColor 32%, transparent);
+}
+.ive-setup-progress li span {
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--x-surface) 75%, transparent);
+  border: 1px solid var(--x-line-strong);
+}
+.ive-setup-progress li[aria-current] { color: var(--x-ink); font-weight: 650; }
+.ive-setup-progress li[aria-current] span, .ive-setup-progress .complete span {
+  color: var(--x-on-accent);
+  background: var(--x-accent);
+  border-color: transparent;
+}
+.ive-welcome .ive-welcome-close { top: 14px; right: 15px; }
+.ive-welcome .ive-welcome-heading p { max-width: 46ch; margin-inline: auto; text-wrap: pretty; }
+.ive-welcome:not([data-guide-step="0"]) .ive-welcome-heading { padding-top: 8px; }
+.ive-welcome-heading .ive-welcome-cat { width: 78px; display: block; margin: 0 auto 10px; }
+.ive-welcome:not([data-guide-step="0"]) .ive-welcome-heading p { max-width: 54ch; }
+.ive-setup-body { margin: 22px var(--gutter) 24px; }
+.ive-setup-content { min-width: 0; border: 0; padding: 0; margin: 0; }
+.ive-setup-content:empty { display: none; }
+.ive-setup-body p, .ive-setup-body details { margin: 0; color: var(--x-muted); font-size: 13px; line-height: 1.55; }
+.ive-setup-body summary { cursor: pointer; }
+.ive-setup-body details[open] summary { margin-bottom: 6px; color: var(--x-ink); }
+.ive-setup-body code { font: 12px/1.5 var(--font-mono); color: var(--x-ink); }
+.ive-setup-actions, .ive-setup-link, .ive-setup-button, .ive-agent-login h2, .ive-agent-login p[role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ive-setup-actions { gap: 8px 18px; flex-wrap: wrap; margin-block: 5px 2px; }
+.ive-setup-link, .ive-setup-button {
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 550;
+  padding: 0;
+  color: var(--x-link);
+  min-height: 30px;
+  text-align: left;
+}
+.ive-setup-button {
+  background: var(--x-accent);
+  color: var(--x-on-accent);
+  min-height: 38px;
+  padding: 8px 13px;
+  border-radius: 8px;
+  text-decoration: none;
+  justify-content: center;
+}
+.ive-setup-button:hover { filter: brightness(.95); }
+.ive-welcome-primary.is-trial { background: var(--x-tint); color: var(--x-link); }
+.ive-setup-link:hover { text-decoration: underline; }
+.ive-setup-body .ive-setup-secondary, .ive-welcome .ive-power-link {
+  display: flex;
+  width: fit-content;
+  margin: 7px auto -8px;
+  color: var(--x-muted);
+  font-weight: 450;
+  font-size: 12px;
+}
+.ive-setup-body :is(input, select, textarea, summary, a):focus-visible {
+  outline: 2px solid var(--x-focus);
+  outline-offset: 3px;
+}
+.ive-setup-body [role="alert"], .ive-setup-body .ive-draft-warning { color: var(--x-danger); }
+.ive-agent-choices, .ive-project-options, .ive-task-options { display: grid; gap: 12px; }
+.ive-agent-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ive-project-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ive-agent-choices button, .ive-project-options button {
+  display: flex;
+  min-height: 76px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 13px;
+  text-align: left;
+  background: var(--x-bg);
+  color: var(--x-ink);
+}
+.ive-agent-choices button:hover, .ive-project-options button:hover { border-color: var(--x-accent); }
+.ive-agent-choices button[aria-pressed=true], .ive-project-options button[aria-pressed=true] {
+  border-color: var(--x-accent);
+  box-shadow: inset 0 0 0 1px var(--x-accent);
+  background: var(--x-tint);
+}
+.ive-welcome .ive-agent-mark { width: 34px; height: 34px; flex-shrink: 0; }
+.ive-welcome .ive-agent-mark[data-provider-logo="codex"] { transform: scale(1.25); }
+.ive-agent-choices strong { display: block; font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
+.ive-agent-choices small { font-size: 12px; color: var(--x-muted); }
+.ive-agent-choices i {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  margin-left: auto;
+  border: 1px solid var(--x-line-strong);
+  flex-shrink: 0;
+}
+.ive-agent-choices [aria-pressed=true] i { background: var(--x-accent); color: var(--x-on-accent); border-color: transparent; }
+.ive-agent-login, .ive-project-panel {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  border: 1px solid var(--x-line);
+  background: var(--x-bg);
+  border-radius: 13px;
+  padding: 18px 20px;
+}
+.ive-agent-login h2 svg { color: var(--x-good); flex-shrink: 0; }
+.ive-setup-field { display: grid; gap: 6px; width: 100%; font-size: 13px; font-weight: 550; }
+.ive-setup-field :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  font-size: 14px;
+  font-weight: 400;
+  padding: 0 12px;
+  background: var(--x-surface);
+  color: var(--x-ink);
+  border: 1px solid var(--x-line-strong);
+  border-radius: 8px;
+}
+.ive-project-options button {
+  flex-direction: column;
+  gap: 9px;
+  justify-content: center;
+  padding: 14px 6px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 550;
+}
+.ive-project-options button[aria-pressed=true] svg { color: var(--x-link); }
+.ive-project-path {
+  display: flex;
+  align-items: center;
+  color: var(--x-ink);
+  font: 12px/1.6 var(--font-mono);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  gap: 7px;
+}
+.ive-project-path svg { color: var(--x-link); flex-shrink: 0; }
+.ive-task-options { grid-template-columns: auto auto auto auto; gap: 4px; background: var(--x-bg); padding: 4px; border-radius: 10px; }
+.ive-task-options button, .ive-task-meta > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.ive-task-options button { min-height: 35px; color: var(--x-muted); justify-content: center; padding: 4px; border-radius: 7px; }
+.ive-task-options button[aria-pressed=true] { color: var(--x-ink); background: var(--x-surface); box-shadow: 0 1px 5px #1313341a; }
+.ive-task-options [aria-pressed=true] svg { color: var(--x-link); }
+.ive-task-options button:hover { color: var(--x-ink); }
+.ive-task-draft { margin: 14px 0 10px; overflow: hidden; border-radius: 14px; border: 1px solid var(--x-line-strong); background: var(--x-bg); }
+.ive-task-draft textarea {
+  display: block;
+  width: 100%;
+  padding: 12px 16px;
+  min-height: 94px;
+  field-sizing: content;
+  max-height: 270px;
+  resize: none;
+  font: 14px/1.55 var(--font-sans);
+  background: transparent;
+  color: var(--x-ink);
+}
+.ive-task-draft textarea:focus-visible { outline-offset: -2px; }
+.ive-task-meta { display: flex; padding: 3px 16px 12px; gap: 9px 16px; flex-wrap: wrap; color: var(--x-muted); }
+.ive-task-meta button { color: var(--x-ink); }
+.ive-task-meta button:hover { color: var(--x-link); }
+.ive-task-meta > span { min-width: 0; overflow-wrap: anywhere; }
+.ive-task-meta svg, .ive-task-note svg { flex-shrink: 0; }
+.ive-task-note { display: flex; gap: 7px; align-items: baseline; }
+.ive-task-note svg { align-self: flex-start; margin-top: 3px; color: var(--x-link); }
+.ive-task-note .ive-setup-link { min-height: unset; }
+.ive-task-art {
+  position: relative;
+  height: 104px;
+  isolation: isolate;
+  overflow: hidden;
+  background: #fff1d8;
+  color: #381e29;
+  display: flex;
+  align-items: center;
+}
+.ive-task-art small { position: absolute; z-index: 1; top: 9px; right: 12px; font-size: 10px; font-weight: 600; }
+.ive-site-copy { display: grid; gap: 7px; padding-left: 7%; }
+.ive-site-copy b { font: 600 26px/1.1 var(--font-display); letter-spacing: -.04em; }
+.ive-site-copy span { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 550; }
+.ive-site-sun { position: absolute; right: 21%; top: 15%; width: 60px; height: 60px; border-radius: 50%; background: #ff916a; z-index: -2; }
+.ive-site-mountains { position: absolute; inset: 0 0 0 35%; background: #ed6d5f; clip-path: polygon(0 100%, 51% 47%, 68% 63%, 100% 20%, 100% 100%); z-index: -1; }
+.ive-task-art.is-site::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 54%;
+  clip-path: polygon(0 100%, 68% 54%, 100% 69%, 100% 100%);
+  background: #843757;
+  z-index: -1;
+}
+.ive-task-art.is-game {
+  background: radial-gradient(ellipse at 50% 140%,#7559b2,transparent 85%), #24204b;
+  color: #fff0bd;
+  justify-content: center;
+}
+.ive-task-art.is-game .ive-welcome-cat { position: absolute; width: 70px; bottom: 12px; margin: 0; }
+.ive-task-art.is-game::after { content: ''; position: absolute; bottom: 0; height: 22px; background: #6a5ea6; border-top: 3px solid #b1a3ea; width: 100%; }
+.ive-game-score { display: flex; position: absolute; top: 12px; left: 18px; gap: 6px; align-items: center; font: bold 13px var(--font-mono); }
+.ive-task-art.is-game > svg:not(.ive-welcome-cat) { position: absolute; fill: #ffdd77; }
+.ive-task-art.is-game > svg:nth-last-child(3) { top: 31%; left: 27%; }
+.ive-task-art.is-game > svg:nth-last-child(2) { top: 15%; left: 51%; }
+.ive-task-art.is-game > svg:last-child { top: 42%; right: 24%; }
+.ive-task-art.is-learn { background: var(--x-tint); color: var(--x-ink); justify-content: center; gap: 18px; padding: 10px; }
+.ive-example-code { display: grid; gap: 6px; font-size: 11px; }
+.ive-example-code span { display: flex; align-items: center; gap: 5px; }
+.ive-example-answer { font-size: 12px; border-radius: 12px 12px 12px 3px; background: var(--x-surface); padding: 8px 10px; }
+@media (max-width: 550px) {
+  .ive-welcome { --gutter: 18px; padding-bottom: 18px; }
+  .ive-setup-progress { padding: 17px 49px 12px var(--gutter); gap: 6px; }
+  .ive-setup-progress li { font-size: 11px; gap: 5px; }
+  .ive-setup-progress li span { width: 18px; height: 18px; font-size: 10px; }
+  .ive-welcome .ive-welcome-close { top: 10px; right: 9px; }
+  .ive-setup-body { margin-block: 16px 20px; }
+  .ive-agent-choices, .ive-project-options { gap: 8px; }
+  .ive-agent-choices button { position: relative; flex-direction: column; padding: 12px 4px; gap: 6px; text-align: center; }
+  .ive-agent-choices i { position: absolute; top: 8px; right: 8px; width: 15px; height: 15px; }
+  .ive-welcome .ive-agent-mark { height: 26px; width: 26px; }
+  .ive-agent-choices strong { font-size: 14px; }
+  .ive-agent-login, .ive-project-panel { padding: 14px; }
+  .ive-project-options button { font-size: 12px; padding: 10px 4px; }
+  .ive-task-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ive-task-art { height: 91px; }
+  .ive-task-art.is-learn { flex-direction: column; gap: 6px; }
+  .ive-example-answer { padding-block: 4px; }
+  .ive-site-copy b { font-size: 20px; }
+  .ive-site-sun { right: 14%; top: 30%; width: 46px; height: 46px; }
+  .ive-task-draft textarea { font-size: 14px; padding: 10px 12px; }
+  .ive-welcome-heading .ive-welcome-cat { width: 66px; }
+  .ive-setup-actions { gap: 6px 12px; }
+}
+@media (max-width: 424px) {
+  .ive-setup-progress li:not([aria-current]) { font-size: 0; gap: 2px; }
+  .ive-setup-progress li[aria-current] { flex-grow: 2; }
+  .ive-welcome-heading p { font-size: 13px; }
+  .ive-task-meta { padding-inline: 12px; }
+}
+@media (max-height: 710px) {
+  .ive-welcome-heading .ive-welcome-cat { width: 54px; margin-bottom: 6px; }
+  .ive-setup-body { margin-block: 14px 18px; }
+}
+@media (max-height: 660px) {
+  .ive-welcome-heading .ive-welcome-cat { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ive-guide-page, .ive-project-panel, .ive-agent-login { animation: ive-setup-enter .22s ease-out; }
+  .ive-setup-spin { animation: ive-setup-spin 1.5s linear infinite; }
+  .ive-site-sun { animation: ive-sunrise .52s ease-out; }
+  .ive-task-art.is-game .ive-welcome-cat { animation: ive-catch .8s ease-out; }
+  .ive-task-art.is-game > svg:nth-last-child(2) { animation: ive-pickup .72s ease-out; }
+}
+@keyframes ive-setup-enter { from { opacity: .4; transform: translateY(6px); } }
+@keyframes ive-setup-spin { to { transform: rotate(360deg); } }
+@keyframes ive-sunrise { from { transform: translateY(64px); } }
+@keyframes ive-catch { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-24px) rotate(6deg); } }
+@keyframes ive-pickup { 55% { opacity: 0; transform: scale(1.7); } }

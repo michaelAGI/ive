@@ -237,11 +237,12 @@ export async function sendWhenAgentReady(sessionId, text, { quietMs = 700, settl
  * quick start folder; open it large and focused, then deliver the text as
  * the first message. Returns the session JSON.
  */
-export async function startQuickSession({ text = '', cliType, model, workspaceId } = {}) {
+export async function startQuickSession({ text = '', cliType, model, workspaceId, accountId } = {}) {
   const session = await api.quickSession({
     cli_type: cliType || undefined,
     model: model || undefined,
     name: nameFromText(text),
+    ...(accountId ? { account_id: accountId } : {}),
     ...(workspaceId ? { workspace_id: workspaceId } : {}),
   })
   if (!session?.id) throw new Error('The session could not be created.')
@@ -264,12 +265,12 @@ let directStart = null
  * Home composer Enter: a conversation in the shown project (or the start
  * folder) with the last used agent. One start at a time.
  */
-export function startDirectSession({ text, workspaceId, cliType }) {
+export function startDirectSession({ text, workspaceId, cliType, accountId }) {
   if (directStart) return directStart
   const last = lastAgentChoice()
   const cli = cliType || last.cli
   const model = cli === last.cli ? last.model : getDefaultModel(cli)
-  directStart = startQuickSession({ text, cliType: cli, model, workspaceId })
+  directStart = startQuickSession({ text, cliType: cli, model, workspaceId, accountId })
     .finally(() => { directStart = null })
   return directStart
 }

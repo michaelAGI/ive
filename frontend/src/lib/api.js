@@ -53,11 +53,12 @@ export const api = {
   getOverview: () => request('/overview'),
   getWorkspaces: () => request('/workspaces'),
   searchProjects: (query, signal) => request(`/project-search?q=${encodeURIComponent(query)}`, { signal }),
-  createWorkspace: (path, name) => request('/workspaces', {
+  createWorkspace: (path, name, { newFolder = false } = {}) => request('/workspaces', {
     method: 'POST',
     body: JSON.stringify({
       path,
-      name
+      name,
+      ...(newFolder ? { new_project_folder: true } : {})
     })
   }),
   browseFolder: () => request('/browse-folder', {
@@ -359,7 +360,10 @@ export const api = {
       ...overrides
     })
   }),
-  getCliInfo: () => request('/cli-info'),
+  getCliInfo: signal => request('/cli-info', { signal }),
+  checkLocalLogin: cliType => request(`/cli-info/${encodeURIComponent(cliType)}/login-status`, {
+    method: 'POST', signal: AbortSignal.timeout(12000),
+  }),
   getCliFeatures: () => request('/cli-info/features'),
   getOutputStyles: () => request('/output-styles'),
   getRtkIntegration: () => request('/integrations/rtk'),
@@ -817,7 +821,7 @@ export const api = {
       component_ids: componentIds
     })
   }),
-  getAccounts: () => request('/accounts'),
+  getAccounts: signal => request('/accounts', { signal }),
   createAccount: data => request('/accounts', {
     method: 'POST',
     body: JSON.stringify(data)
