@@ -12,6 +12,17 @@ function contrast(a, b) {
   return (high + 0.05) / (low + 0.05)
 }
 
+test('welcome palettes keep terminal text, selected text and colored output readable', () => {
+  for (const name of ['Blossom', 'Peach', 'Matcha', 'Lilac', 'Dusk', 'Lagoon']) {
+    const colors = profileColors({ name })
+    assert.ok(contrast(colors.foreground, colors.selectionBackground) >= 4.5, name + ' selection')
+    for (const key of ['foreground', 'cursor', 'red', 'green', 'blue', 'cyan', 'yellow', 'magenta',
+      'brightBlack', 'brightRed', 'brightGreen', 'brightBlue', 'brightCyan', 'brightYellow', 'brightMagenta']) {
+      assert.ok(contrast(colors.background, colors[key]) >= 4.5, name + ' ' + key)
+    }
+  }
+})
+
 test('text, links, status and buttons stay readable on each profile and on low-contrast custom palettes', () => {
   const profiles = TERMINAL_PROFILES.map(name => profileColors({ name }))
   for (const background of ['#000000', '#747474', '#757575', '#767676', '#777777', '#888888', '#ffffff', '#ee00cc']) {

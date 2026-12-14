@@ -191,7 +191,7 @@ export async function createTourFixture(browser, options = {}) {
   await context.addInitScript(({ theme, storage, blockNativeConfirm }) => {
     localStorage.setItem('cc-pwa-install-dismissed-v1', '1')
     localStorage.setItem('cc-soundEnabled', '0')
-    localStorage.setItem('ive-theme.v2', theme)
+    if (!localStorage.getItem('ive-theme.v2')) localStorage.setItem('ive-theme.v2', theme)
     if (blockNativeConfirm) {
       // Match a native WebView with no JavaScript confirmation handler.
       // App-rendered confirmation must work without calling this at all.
