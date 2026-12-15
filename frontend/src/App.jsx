@@ -7,6 +7,7 @@ import useView from './hooks/useView'
 import useCostPoll from './hooks/useCostPoll'
 import useCatchUp, { touchLastSeen } from './hooks/useCatchUp'
 import useTaskAttention from './hooks/useTaskAttention'
+import { watchGitHubStarPrompt } from './lib/githubStarPrompt'
 import { isShellSession } from './lib/sessionStatus'
 import AppShell from './components/shell/AppShell'
 import NavSidebar from './components/shell/NavSidebar'
@@ -95,7 +96,7 @@ import NotificationBell, { NotificationCenter } from './components/layout/Notifi
 import DesktopUpdates from './components/settings/DesktopUpdates'
 import PanelBoundary from './components/PanelBoundary'
 import { canRestoreTerminalFocus } from './lib/gridFocus'
-import { mayTakeKeyboard } from './lib/sessionInputFocus'
+import { isShown, mayTakeKeyboard } from './lib/sessionInputFocus'
 import { openFindInSession } from './lib/findRouter'
 import useStore from './state/store'
 import useExperienceMode from './state/experienceMode'
@@ -1326,6 +1327,19 @@ export default function App() {
 
   // ── Where the user is, and what the shell shows there ─────────────────
   const isOwner = OWNER_ACTORS.includes(currentAuth?.actor_kind)
+  const connected = useStore(s => s.connected)
+  const countWorkTime = isOwner && connected && !isMobile && (view !== 'home' || showSideChat)
+    && !anyModalOpen && !visionOnboardingFor
+  useEffect(() => {
+    if (!countWorkTime) return
+    return watchGitHubStarPrompt({
+      // Some session panels stay mounted while hidden. Only defer to visible requests.
+      canShow: () => !Array.from(document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"], [data-needs-you-card], [data-prompt-menu], .ive-toasts',
+      )).some(isShown),
+      show: () => useStore.getState().addNotification({ type: 'info', reason: 'github_star' }),
+    })
+  }, [countWorkTime])
   const sideChatToggle = isOwner ? () => setShowSideChat((value) => !value) : undefined
   // Review and Knowledge are overlays (D.1): the sidebar entry stays current
   // while they are open; Settings, Connectors and Phone follow the same rule.

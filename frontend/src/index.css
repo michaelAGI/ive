@@ -2093,6 +2093,15 @@ html:not([data-terminal-profile]) .ive-notification-region .ive-provider-logo-da
 .ive-notification-center-list .ive-notification-shell:last-child { border-bottom:0; }
 .ive-notification-center-empty { padding:28px 16px; text-align:center; color:var(--x-muted); font-size:12px; }
 .ive-notice--success .ive-notice-symbol { color:var(--x-good); }
+.ive-notice--star .ive-notice-symbol { color:var(--x-warning); }
+.ive-notice--star p { margin:4px 0 12px; color:var(--x-ink-secondary); }
+.ive-notice--star a {
+  display:inline-flex; align-items:center; gap:5px; padding:6px 10px;
+  background:var(--x-ink); color:var(--x-bg); font-size:12px; font-weight:600;
+  border-radius:7px; text-decoration:none;
+}
+.ive-notice--star a:hover { background:var(--x-ink-secondary); }
+.ive-notice--star a:focus-visible { outline:2px solid var(--x-focus); outline-offset:3px; }
 .ive-notice--warning .ive-notice-symbol { color:var(--x-warning); }
 .ive-notice-message { flex:1; margin:1px 0 0; overflow-wrap:anywhere; color:var(--x-ink); font-size:12px; }
 .ive-notice:not(.ive-notice--setup) .ive-notice-footer { margin-left:33px; }

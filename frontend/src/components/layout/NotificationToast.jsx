@@ -1,6 +1,8 @@
 import HelpDetails from '../ui/HelpDetails'
 import { Component, useEffect, useLayoutEffect, useState, useRef } from 'react'
-import { Shield, Check, X, MessageSquare, FileText, RotateCcw, Sparkles, Server, GitBranch, Brain, KeyRound, UserPlus, RefreshCw, AlertTriangle, Info, ChevronDown, ArrowUpRight } from 'lucide-react'
+import { Shield, Check, X, MessageSquare, FileText, RotateCcw, Sparkles, Server, GitBranch, Brain, KeyRound, UserPlus, RefreshCw, AlertTriangle, Info, ChevronDown, ArrowUpRight, Star } from 'lucide-react'
+import { useT } from '../../lib/i18n'
+import '../../lib/i18n/shell'
 import useStore from '../../state/store'
 import ProviderLogo from '../ui/ProviderLogo'
 import { groupNotifications, affectedSessions, notificationPreview } from '../../lib/notificationPresentation'
@@ -444,6 +446,25 @@ function AuthRecoveryToast({ notif, session, dismiss }) {
   )
 }
 
+function GitHubStarNotice({ dismiss }) {
+  const t = useT()
+  return <article className="ive-notice ive-notice--star" aria-label={t('githubStar.title')}>
+    <div className="ive-notice-heading">
+      <span className="ive-notice-symbol"><Star size={15} fill="currentColor" aria-hidden="true" /></span>
+      <div className="ive-notice-title">
+        <h2>{t('githubStar.title')}</h2>
+        <p role="status">{t('githubStar.message')}</p>
+        <a href="https://github.com/michaelAGI/ive" target="_blank" rel="noopener noreferrer" onClick={dismiss}>
+          {t('githubStar.link')} <ArrowUpRight size={14} aria-hidden="true" />
+        </a>
+      </div>
+      <button type="button" className="ive-notice-close" aria-label={t('githubStar.dismiss')} onClick={dismiss}>
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  </article>
+}
+
 function Toast({ notif, paused = false, inBell = false }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
@@ -491,6 +512,10 @@ function Toast({ notif, paused = false, inBell = false }) {
       detail: { type: 'blueprint', taskId: notif.taskId },
     }))
     dismiss()
+  }
+
+  if (notif.type === 'info' && notif.reason === 'github_star') {
+    return <GitHubStarNotice dismiss={dismiss} />
   }
 
   if (notif.type === 'auth_failed') {

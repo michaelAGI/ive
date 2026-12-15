@@ -27,6 +27,7 @@ export function needsAttention(notice) {
 // Every notice leaves the screen after a short time and moves to the bell.
 // A hidden queued notification does not start its timer until it renders.
 export function notificationDuration(notice) {
+  if (notice?.reason === 'github_star') return 15000
   if (needsAttention(notice)) return 12000
   return notice?.type === 'success' ? 5000 : 8000
 }

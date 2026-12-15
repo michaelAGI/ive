@@ -3,6 +3,21 @@
 // every language (e2e checks the words); their details are translated.
 import { registerDictionary } from '../i18n.js'
 
+registerDictionary('githubStar', {
+  en: {
+    title: 'Enjoying IVE?',
+    message: 'A star helps other developers discover IVE.',
+    link: 'Star IVE on GitHub',
+    dismiss: 'Dismiss GitHub star suggestion',
+  },
+  de: {
+    title: 'Gefällt dir IVE?',
+    message: 'Ein Stern hilft anderen, IVE zu finden.',
+    link: 'Stern auf GitHub geben',
+    dismiss: 'Hinweis zum GitHub-Stern schließen',
+  },
+})
+
 registerDictionary('nav', {
   en: {
     newTerminal: 'New terminal',
