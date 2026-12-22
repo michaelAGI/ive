@@ -1,165 +1,177 @@
-"""Minimal, transparent, opt-in telemetry for IVE.
-
-Off by default. When enabled, sends anonymous pings to PostHog on startup
-and a daily heartbeat so the operator can see how many unique installs are
-active. Zero PII.
-
-Data sent per event:
-    - distinct_id : SHA-256 of platform identifiers (not the raw values)
-    - version     : IVE version string
-    - platform    : e.g. "darwin-arm64"
-    - sessions    : number of sessions in DB (engagement signal)
-    - uptime_hrs  : hours since this process started
-
-Opt-in:
-    IVE_TELEMETRY=on  (env var, e.g. `IVE_TELEMETRY=on bash start.sh`)
-"""
-
+"""Count active, consenting local profiles. No startup events or crash reports."""
 import asyncio
-import hashlib
-import json
-import logging
 import os
-import platform
+import secrets
+import sqlite3
 import time
-import urllib.request
-import urllib.error
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
-logger = logging.getLogger("ive.telemetry")
-
-_start_time = time.time()
-_heartbeat_task = None
-_HEARTBEAT_INTERVAL = 86400  # 24 hours
-
-POSTHOG_API_KEY = "phc_s9qSEgbhfWNpsRshe44khbMCLpXSH7MCWxYPZhKYHyDx"
-POSTHOG_HOST = "https://us.i.posthog.com"
+import aiohttp
+from aiohttp import web
 
 
-def _machine_id() -> str:
-    raw = f"{platform.node()}-{platform.machine()}-{platform.processor()}"
-    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+ENDPOINT = "https://ive-activity.intertrans-vorschau.workers.dev/v1/active"
 
 
-def _platform_tag() -> str:
-    return f"{platform.system().lower()}-{platform.machine()}"
+def _today():
+    return datetime.now(timezone.utc).date()
 
 
-def _build_payload(event: str, session_count: int = 0) -> dict:
-    from config import VERSION
+def _periods(day):
     return {
-        "api_key": POSTHOG_API_KEY,
-        "event": f"ive_{event}",
-        "distinct_id": _machine_id(),
-        "properties": {
-            "version": VERSION,
-            "platform": _platform_tag(),
-            "sessions": session_count,
-            "uptime_hrs": round((time.time() - _start_time) / 3600, 1),
-            "$lib": "ive-server",
-        },
+        "first": "once",
+        "day": day.isoformat(),
+        "week": (day - timedelta(days=day.weekday())).isoformat(),
+        "month": day.replace(day=1).isoformat(),
     }
 
 
-def _is_enabled() -> bool:
-    flag = os.getenv("IVE_TELEMETRY", "off").lower()
-    return flag in ("on", "true", "1", "yes")
+async def _submit(event):
+    # No cookies, platform/version, automatic redirects or user-controlled URL.
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=5), cookie_jar=aiohttp.DummyCookieJar(),
+        headers={"User-Agent": "IVE", "Accept-Encoding": "identity"},
+    ) as client:
+        async with client.post(ENDPOINT, json=event, allow_redirects=False) as response:
+            return response.status == 204
 
 
-async def _get_session_count() -> int:
-    try:
-        from db import get_db
-        db = await get_db()
+class ActivityCounter:
+    def __init__(self, data_dir):
+        self.path = data_dir / "activity-v1.sqlite3"
+        # An explicit opt-out is a hard veto. Old PostHog opt-ins do not
+        # silently authorize the new service. Consent is local to this profile.
+        flag = os.environ.get("IVE_TELEMETRY")
+        self.locked = flag is not None and flag.strip().lower() not in ("on", "true", "1", "yes")
+        self.inflight = None
+        self.retry_after = 0
+
+    @contextmanager
+    def _transaction(self):
+        # Never pass consent through the general, remotely editable settings.
+        # Concurrent windows/processes must get the same pending receipts.
+        db = sqlite3.connect(self.path, timeout=0.05)
         try:
-            row = await db.execute_fetchone("SELECT COUNT(*) FROM sessions")
-            return row[0] if row else 0
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS consent (id INTEGER PRIMARY KEY, choice TEXT NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS marks (kind TEXT PRIMARY KEY, start TEXT NOT NULL, ticket TEXT)")
+                yield db
         finally:
-            await db.close()
-    except Exception:
-        return 0
+            db.close()
+
+    @staticmethod
+    def _choice(db):
+        row = db.execute("SELECT choice FROM consent WHERE id=1").fetchone()
+        return row[0] if row else "ask"
+
+    def status(self):
+        if self.locked or not self.path.exists():
+            return {"choice": "off" if self.locked else "ask", "locked": self.locked, "counted": None}
+        with self._transaction() as db:
+            day = db.execute("SELECT start FROM marks WHERE kind='day' AND ticket IS NULL").fetchone()
+            return {"choice": self._choice(db), "locked": False, "counted": day[0] if day else None}
+
+    def choose(self, choice):
+        """Claim a one-time invitation or save an explicit decision."""
+        if self.locked:
+            return {**self.status(), "offered": False}
+        if choice not in ("on", "off", "offer"):
+            raise ValueError("invalid choice")
+        with self._transaction() as db:
+            offered = choice == "offer" and self._choice(db) == "ask"
+            if offered or choice != "offer":
+                # Closing, ignoring or losing the prompt always means off.
+                db.execute("INSERT OR REPLACE INTO consent VALUES (1, ?)",
+                           ("on" if choice == "on" else "off",))
+        if choice == "off":
+            self.cancel()
+        self.retry_after = 0
+        return {**self.status(), "offered": offered}
+
+    def cancel(self):
+        if self.inflight:
+            self.inflight.cancel()
+
+    def _reserve(self, periods):
+        with self._transaction() as db:
+            if self._choice(db) != "on":
+                return None
+            event = {"date": periods["day"]}
+            for kind, start in periods.items():
+                row = db.execute("SELECT start, ticket FROM marks WHERE kind=?", (kind,)).fetchone()
+                if not row or row[0] != start:
+                    ticket = secrets.token_hex(16)
+                    db.execute("INSERT OR REPLACE INTO marks VALUES (?, ?, ?)", (kind, start, ticket))
+                elif row[1] is not None:
+                    ticket = row[1]
+                else:
+                    continue
+                event[kind] = ticket
+            return event if "day" in event else None
+
+    async def active(self):
+        if self.locked or not self.path.exists() or self.inflight or time.monotonic() < self.retry_after:
+            return self.status()
+        periods = _periods(_today())
+        event = self._reserve(periods)
+        if event is None:
+            return self.status()
+        # Persist before delivery. A crash or lost response retries the same
+        # random tickets. Acknowledged periods only retain the calendar date.
+        self.retry_after = time.monotonic() + 300
+        self.inflight = asyncio.create_task(_submit(event))
+        try:
+            if await self.inflight:
+                with self._transaction() as db:
+                    for kind, start in periods.items():
+                        if kind in event:
+                            db.execute("UPDATE marks SET ticket=NULL WHERE kind=? AND start=? AND ticket=?",
+                                       (kind, start, event[kind]))
+                self.retry_after = 0
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+            pass  # retry on later foreground activity, never on a background timer
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        finally:
+            self.inflight = None
+        return self.status()
 
 
-async def _send(payload: dict):
-    url = f"{POSTHOG_HOST}/capture/"
-    data = json.dumps(payload).encode()
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        await asyncio.to_thread(urllib.request.urlopen, req, timeout=5)
-        logger.debug("Telemetry %s sent", payload["event"])
-    except (urllib.error.URLError, OSError, TimeoutError):
-        logger.debug("Telemetry ping failed (non-fatal)")
+def register(app, data_dir, local_owner_only):
+    counter = ActivityCounter(data_dir)
 
+    async def handle(request):
+        denied = local_owner_only(request)
+        if denied is not None:
+            return denied
+        try:
+            if request.method == "GET":
+                status = counter.status()
+            else:
+                if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 64:
+                    raise web.HTTPBadRequest()
+                try:
+                    body = await request.json()
+                except (ValueError, UnicodeError):
+                    raise web.HTTPBadRequest()
+                if request.method == "PUT" and body in ({"choice": "on"}, {"choice": "off"}):
+                    status = counter.choose(body["choice"])
+                elif request.method == "POST" and body == {"offer": True}:
+                    status = counter.choose("offer")
+                elif request.method == "POST" and body == {}:
+                    status = await counter.active()
+                else:
+                    raise web.HTTPBadRequest()
+        except (OSError, sqlite3.Error):
+            return web.json_response({"error": "Activity preference unavailable"}, status=503)
+        return web.json_response(status, headers={"Cache-Control": "no-store"})
 
-async def ping(event: str = "startup"):
-    if not _is_enabled():
-        return
-    count = await _get_session_count()
-    payload = _build_payload(event, count)
-    logger.info(
-        "Telemetry %s (mid=%s v=%s p=%s sessions=%d)",
-        event, payload["distinct_id"], payload["properties"]["version"],
-        payload["properties"]["platform"], count,
-    )
-    await _send(payload)
+    async def shutdown(_app):
+        counter.cancel()
 
-
-async def _heartbeat_loop():
-    while True:
-        await asyncio.sleep(_HEARTBEAT_INTERVAL)
-        await ping("heartbeat")
-
-
-def start_background():
-    global _heartbeat_task
-    if not _is_enabled():
-        return
-    _heartbeat_task = asyncio.ensure_future(_heartbeat_coroutine())
-
-
-async def _heartbeat_coroutine():
-    await ping("startup")
-    await _heartbeat_loop()
-
-
-async def report_error(error_type: str, message: str, context: str = ""):
-    """Report a crash or error to PostHog. Fire-and-forget."""
-    if not _is_enabled():
-        return
-    from config import VERSION
-    payload = {
-        "api_key": POSTHOG_API_KEY,
-        "event": "ive_error",
-        "distinct_id": _machine_id(),
-        "properties": {
-            "version": VERSION,
-            "platform": _platform_tag(),
-            "error_type": error_type,
-            "message": message[:500],
-            "context": context[:200],
-            "uptime_hrs": round((time.time() - _start_time) / 3600, 1),
-            "$lib": "ive-server",
-        },
-    }
-    await _send(payload)
-
-
-def report_error_sync(error_type: str, message: str, context: str = ""):
-    """Sync wrapper for reporting errors outside async context."""
-    if not _is_enabled():
-        return
-    try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(report_error(error_type, message, context))
-    except RuntimeError:
-        pass  # no event loop — can't report
-
-
-def stop():
-    global _heartbeat_task
-    if _heartbeat_task:
-        _heartbeat_task.cancel()
-        _heartbeat_task = None
+    for method in ("GET", "PUT", "POST"):
+        app.router.add_route(method, "/api/activity", handle)
+    app.on_shutdown.append(shutdown)

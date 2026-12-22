@@ -3,7 +3,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 _TMP = tempfile.TemporaryDirectory()
 os.environ.setdefault("IVE_DATA_DIR", str(Path(_TMP.name) / "data"))
@@ -30,9 +29,7 @@ class CorsErrorBodyTests(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("secret /Users/me/.ive/token=abc123")
 
         req = make_mocked_request("GET", "/api/x")
-        import telemetry
-        with patch.object(telemetry, "report_error_sync", lambda *a, **k: None), \
-                self.assertLogs(server.logger, level="ERROR"):
+        with self.assertLogs(server.logger, level="ERROR"):
             resp = await server.cors_middleware(req, boom)
         self.assertEqual(resp.status, 500)
         self.assertNotIn(b"secret", resp.body)

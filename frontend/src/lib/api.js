@@ -42,6 +42,10 @@ export async function request(path, opts = {}) {
   return body;
 }
 export const api = {
+  activityStatus: () => request('/activity', { cache: 'no-store' }),
+  activityChoice: choice => request('/activity', { method: 'PUT', body: JSON.stringify({ choice }) }),
+  activityOffer: () => request('/activity', { method: 'POST', body: JSON.stringify({ offer: true }) }),
+  activityReport: () => request('/activity', { method: 'POST', body: '{}' }),
   deviceHubStatus: (refresh = false) => request('/device-hub/status' + (refresh ? '?refresh=1' : '')),
   deviceHubAction: (operation, data = {}) => request(`/device-hub/${operation}`, {
     method: 'POST', body: JSON.stringify(data), signal: AbortSignal.timeout(30000),

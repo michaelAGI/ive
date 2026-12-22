@@ -165,14 +165,33 @@ ive uninstall       # stop IVE, remove its hooks, the app folder and the ive com
 - **Your existing logins.** Sessions use the login of the CLI you already have.
   You don't need to give IVE an API key to work with your coding CLIs.
 
-## Telemetry
+## Optional anonymous usage count
 
-Off by default. If you want to help with anonymous usage numbers, start a source
-build with `IVE_TELEMETRY=on ive` (run `ive stop` first if it is already running),
-or the quit Mac app with `IVE_TELEMETRY=on /Applications/IVE.app/Contents/MacOS/ive`. It then sends a hashed install ID, the IVE version,
-your platform, the number of sessions, uptime and, after a crash, the first
-500 characters of the error message to PostHog. No code and no prompts.
-[backend/telemetry.py](backend/telemetry.py) shows exactly what is sent.
+Off by default. The local owner can opt in once or change their choice in
+**Settings → General Settings → Anonymous usage count**. Running with
+`IVE_TELEMETRY=off` forces it off. The old PostHog integration, including
+automatic crash reports, has been removed. Even if you previously set
+`IVE_TELEMETRY=on`, the new counter waits for your permission.
+
+After you opt in, IVE counts a profile when you interact with a focused desktop
+workspace over at least ten seconds. Opening the app, leaving it idle, or
+connecting as a guest or paired phone does not count. The first active day
+counts once. Daily, Monday-based weekly and calendar-month totals use UTC.
+Different profiles or a reset of local data may count separately.
+
+On an active day the [local service](backend/telemetry.py) sends the UTC date
+and random, independent one-use codes to our [Cloudflare Worker](tools/activity-worker/).
+It retries failed deliveries on later activity. After acknowledgement the
+profile keeps only completion markers in `activity-v1.sqlite3`. There is no
+persistent device ID. No project names, prompts, keys, file content, session
+counts or crash details are included.
+
+Cloudflare handles the connection, including the IP address. Worker request
+logs are disabled. The counter stores no IP address or user agent. Its EU D1
+database keeps totals and removes expired receipt hashes on subsequent
+writes. The first-use receipt hash and day are retained to prevent duplicate
+first counts, with no identifier linking them to later activity. Switching off
+stops future reports. Previously counted totals remain.
 
 ## Project layout
 

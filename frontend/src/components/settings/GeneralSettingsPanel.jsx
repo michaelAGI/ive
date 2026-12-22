@@ -1,6 +1,7 @@
 import TerminalThemeSetting from './TerminalThemeSetting'
 import HelpDetails from '../ui/HelpDetails'
 import { DesktopUpdateSettings } from './DesktopUpdates'
+import { ActivitySettings } from './ActivityCount'
 import { useState, useEffect } from 'react'
 import { RefreshCw, Loader2, Columns, Rows, Grid2x2, Type, Sparkles, Terminal, CircleHelp, Bell } from 'lucide-react'
 import { api } from '../../lib/api'
@@ -155,6 +156,7 @@ export default function GeneralSettingsPanel() {
     <div className="h-full overflow-y-auto">
         <div className="p-5 space-y-5">
           <DesktopUpdateSettings />
+          <ActivitySettings />
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-x-line pb-5">
             <div><h3 className="text-sm font-semibold text-x-ink">Get to know IVE</h3></div>

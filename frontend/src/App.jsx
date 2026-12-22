@@ -8,6 +8,7 @@ import useCostPoll from './hooks/useCostPoll'
 import useCatchUp, { touchLastSeen } from './hooks/useCatchUp'
 import useTaskAttention from './hooks/useTaskAttention'
 import { watchGitHubStarPrompt } from './lib/githubStarPrompt'
+import { ActivityNotice } from './components/settings/ActivityCount'
 import { isShellSession } from './lib/sessionStatus'
 import AppShell from './components/shell/AppShell'
 import NavSidebar from './components/shell/NavSidebar'
@@ -1791,6 +1792,10 @@ export default function App() {
           <SessionDeleteDialog />
           <SessionRenameDialog />
           <ToastBoundary><NotificationToast sideChatOpen={showSideChat} /></ToastBoundary>
+          <ToastBoundary>
+            <ActivityNotice local={currentAuth?.is_local_owner === true && !isMobile && connected}
+              working={countWorkTime} />
+          </ToastBoundary>
           <NotificationCenter />
           <ToastBoundary><NeedsYouPopover sideChatOpen={showSideChat} /></ToastBoundary>
           <DesktopUpdates />

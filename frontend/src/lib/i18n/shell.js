@@ -3,6 +3,29 @@
 // every language (e2e checks the words); their details are translated.
 import { registerDictionary } from '../i18n.js'
 
+registerDictionary('activity', {
+  en: {
+    title: 'Anonymous usage count',
+    question: 'Help us count active installations?',
+    description: 'On days you use IVE, we send the UTC date and random codes to our counter on Cloudflare. They count first use and active installations per day, week and month.',
+    control: 'No work content or permanent device ID. You can change this in General Settings.',
+    privacy: 'Each period has its own code. No code from your projects, prompts, device details or crash reports are sent. Turning this off stops future reports.',
+    decline: 'No thanks', allow: 'Allow', on: 'On', off: 'Off',
+    locked: 'Disabled by IVE_TELEMETRY.',
+    error: 'Could not load or save your choice. Please try again.',
+  },
+  de: {
+    title: 'Anonyme Nutzungszählung',
+    question: 'Dürfen wir diese Installation mitzählen?',
+    description: 'An aktiven Tagen sendet IVE das UTC-Datum und Zufallswerte an unseren Zähler bei Cloudflare. So erfassen wir die erste Nutzung und aktive Installationen pro Tag, Woche und Monat.',
+    control: 'Ohne Arbeitsinhalte oder feste Gerätekennung. In den Einstellungen jederzeit änderbar.',
+    privacy: 'Jeder Zeitraum hat einen eigenen Zufallswert. Code, Prompts, Gerätedetails und Fehlerberichte bleiben außen vor. Ausschalten stoppt künftige Meldungen.',
+    decline: 'Nein danke', allow: 'Erlauben', on: 'Ein', off: 'Aus',
+    locked: 'Durch IVE_TELEMETRY deaktiviert.',
+    error: 'Deine Auswahl konnte nicht geladen oder gespeichert werden. Bitte erneut versuchen.',
+  },
+})
+
 registerDictionary('githubStar', {
   en: {
     title: 'Enjoying IVE?',

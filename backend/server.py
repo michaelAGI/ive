@@ -30268,11 +30268,6 @@ async def cors_middleware(request: web.Request, handler):
                 resp = web.json_response({"error": f"invalid JSON body: {e}"}, status=400)
             else:
                 logger.exception("Unhandled error")
-                import telemetry
-                telemetry.report_error_sync(
-                    type(e).__name__, str(e),
-                    f"{request.method} {request.path}",
-                )
                 # The exception text can carry paths, SQL or secrets; it is
                 # logged above, the client only gets a generic message.
                 resp = web.json_response({"error": "Internal server error"}, status=500)
@@ -31139,6 +31134,7 @@ async def join_page_handler(request: web.Request) -> web.Response:
 async def whoami_handler(request: web.Request) -> web.Response:
     ctx = get_auth(request)
     return web.json_response({
+        "is_local_owner": _is_local_owner(request, ctx),
         "actor_kind": ctx.actor_kind,
         "actor_id": ctx.actor_id,
         "mode": ctx.mode,
@@ -33197,12 +33193,10 @@ async def on_startup(app: web.Application):
         _research_scheduler_task = _asyncio.ensure_future(_research_scheduler_loop())
         logger.info("Research scheduler started")
 
-    # ── Telemetry (anonymous startup + daily heartbeat) ─────────────
+    # Keep agent status in sync with the local terminals.
     app["_codex_turn_sync_task"] = asyncio.create_task(_codex_turn_sync_loop())
     app["_shell_activity_sync_task"] = asyncio.create_task(_shell_activity_sync_loop())
     app["_terminal_codex_turn_sync_task"] = asyncio.create_task(_terminal_codex_turn_sync_loop())
-    import telemetry
-    telemetry.start_background()
 
     # ── Session supervisor: PTY health monitor + auto-restart ───────
     import session_supervisor
@@ -34544,6 +34538,8 @@ def create_app() -> web.Application:
     middlewares.append(csp_middleware)
     app = web.Application(middlewares=middlewares)
     import db as _phone_db
+    import telemetry
+    telemetry.register(app, _phone_db.DATA_DIR, _local_owner_only)
     import device_hub_routes
     device_hub_routes.register(app, data_dir=_phone_db.DATA_DIR,
         get_session=get_session_config, local_owner=_is_local_owner)
@@ -35808,31 +35804,6 @@ if __name__ == "__main__":
 
     try:
         web.run_app(app, host=bind_host, port=bind_port, print=None)
-    except Exception as fatal:
+    except Exception:
         logger.exception("Fatal server crash")
-        import telemetry
-        # Sync send — event loop is dead at this point
-        import urllib.request
-        try:
-            if not telemetry._is_enabled():
-                raise RuntimeError("telemetry disabled")
-            payload = json.dumps({
-                "api_key": telemetry.POSTHOG_API_KEY,
-                "event": "ive_crash",
-                "distinct_id": telemetry._machine_id(),
-                "properties": {
-                    "error_type": type(fatal).__name__,
-                    "message": str(fatal)[:500],
-                    "$lib": "ive-server",
-                },
-            }).encode()
-            req = urllib.request.Request(
-                f"{telemetry.POSTHOG_HOST}/capture/",
-                data=payload,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=3)
-        except Exception:
-            pass
         raise
