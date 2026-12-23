@@ -58,6 +58,27 @@
 .ive-start-sheet p + p { margin-top: 8px; }
 .ive-start-sheet [role=alert] { color: var(--x-danger); margin-top: 12px; }
 .ive-start-count { margin-top: 17px; padding-top: 20px; border-top: 1px solid var(--x-line); }
+.ive-start-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-weight: 550;
+  margin-top: 10px;
+  padding: 3px 0;
+  cursor: pointer;
+}
+.ive-start-option input {
+  appearance: auto;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0;
+  accent-color: var(--x-accent);
+  cursor: pointer;
+}
+.ive-start-option input:focus-visible { outline: 2px solid var(--x-focus); outline-offset: 3px; }
+.ive-start-option input:disabled, .ive-start-option input:disabled + span { cursor: default; color: var(--x-ink-secondary); }
+.ive-start-option + p { padding-left: 26px; font-size: 13px; }
 .ive-start-info { margin: 5px 0 0; min-width: 0; }
 .ive-start-info summary {
   color: var(--x-link);

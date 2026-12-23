@@ -1,3 +1,9 @@
+-- Terms declarations share no key with activity. No per-request rows or IDs.
+CREATE TABLE IF NOT EXISTS terms_daily (
+    day TEXT PRIMARY KEY,
+    total INTEGER NOT NULL CHECK (total > 0)
+) WITHOUT ROWID;
+
 -- Only aggregate rows are needed for reporting. Receipts make retries safe.
 -- A separate one-use receipt records the first accepted day. It has no
 -- shared key with any period and is never sent again after acknowledgement.

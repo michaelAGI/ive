@@ -16,6 +16,8 @@ export default function DesktopStart({ children }) {
   const [error, setError] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
+  const [localOnly, setLocalOnly] = useState(false)
+  const [activeDays, setActiveDays] = useState(false)
   const savingNow = useRef(false)
 
   useEffect(() => {
@@ -70,13 +72,14 @@ export default function DesktopStart({ children }) {
     }
   }, [status, ready])
 
-  async function accept(choice) {
+  async function accept() {
     if (savingNow.current) return
     savingNow.current = true
     setSaving(true)
     setError(false)
     try {
-      const result = await api.acceptTerms(terms, choice)
+      const choice = ask ? (activeDays && !localOnly ? 'on' : 'off') : 'keep'
+      const result = await api.acceptTerms(terms, choice, ask && !localOnly)
       if (result?.terms !== terms) throw new Error()
       setReady(true)
     } catch { setError(true) }
@@ -104,22 +107,37 @@ export default function DesktopStart({ children }) {
           <p>{t('activity.accept')}</p>
           <LicenseText />
           <div className="ive-start-count">
-            <h2>{t('activity.statistics')}</h2>
             {ask ? <>
-              <p>{t('activity.explain')}</p>
-              <p>{t('activity.control')}</p>
-            </> : <p>{t(status.locked ? 'activity.locked' :
-              status.choice === 'on' ? 'activity.keepOn' : 'activity.keepOff')}</p>}
+              <p id="ive-confirm-info">{t(localOnly ? 'activity.localInfo' : 'activity.confirmInfo')}</p>
+              <label className="ive-start-option">
+                <input type="checkbox" data-local-confirmation="" checked={localOnly} disabled={saving}
+                  aria-describedby="ive-confirm-info" onChange={event => {
+                    setLocalOnly(event.target.checked)
+                    if (event.target.checked) setActiveDays(false)
+                  }} />
+                <span>{t('activity.localOnly')}</span>
+              </label>
+              <label className="ive-start-option">
+                <input type="checkbox" data-enable-activity="" checked={activeDays} disabled={localOnly || saving}
+                  aria-describedby="ive-active-explain" onChange={event => setActiveDays(event.target.checked)} />
+                <span>{t('activity.enableDays')}</span>
+              </label>
+              <p id="ive-active-explain">{t('activity.explain')}</p>
+            </> : <>
+              <h2>{t('activity.statistics')}</h2>
+              <p>{t(status.locked ? 'activity.locked' :
+                status.choice === 'on' ? 'activity.keepOn' : 'activity.keepOff')}</p>
+            </>}
             <UsagePrivacy />
           </div>
         </>}
         {error && <p role="alert">{t(status ? 'activity.saveError' : 'activity.loadError')}</p>}
         <div className="ive-start-actions" aria-busy={saving}>
           {!status ? <button type="button" onClick={() => setAttempt(n => n + 1)}>{t('activity.retry')}</button>
-            : (ask ? ['off', 'on'] : ['keep']).map(choice =>
-              <button key={choice} type="button" disabled={saving} onClick={() => accept(choice)}>
-                {t('activity.start_' + choice)}
-              </button>)}
+            : <button type="button" disabled={saving} onClick={accept}
+                aria-describedby={ask ? 'ive-confirm-info' : undefined}>
+                {t(ask && !localOnly ? 'activity.sendAndStart' : 'activity.start_keep')}
+              </button>}
         </div>
       </section>
     </main>

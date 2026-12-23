@@ -168,12 +168,21 @@ ive uninstall       # stop IVE, remove its hooks, the app folder and the ive com
 ## First launch and optional usage statistics
 
 The first time you open IVE on this Mac, you can read the [Apache License 2.0](LICENSE)
-and [notices](NOTICE) offline. Select **Start without statistics** or **Start with
-statistics** to accept the license. Both options open the same workspace. If you
-already chose a setting in 1.0.48, **Accept and start** keeps it. The license
-version and acceptance time are saved locally for this profile.
+and [notices](NOTICE) offline. **Send acceptance and start** records your
+acceptance on this Mac and sends `{"terms":"Apache-2.0"}` once in the
+background. The server increments one total for the current UTC day. The
+message contains no identifier or activity preference. There is no retry if
+you are offline. Select **Keep my acceptance on this Mac only** to start with
+no submission. Both choices open the same workspace.
 
-Usage counting is off until you opt in. You can change your choice at any time
+The license version and acceptance time are saved locally for this profile.
+Upgrading preserves your previous choice. IVE skips the screen if you have
+already accepted. If you already chose a usage setting or set
+`IVE_TELEMETRY=off`, **Accept and start** records your acceptance locally only.
+Daily submission totals measure confirmations. Offline use and local-only
+acceptance contribute nothing, and resetting a profile can add another count.
+
+Counting active days is a separate choice, off until you opt in. You can change it
 in **Settings → General Settings → Anonymous usage count**. Running with
 `IVE_TELEMETRY=off` forces it off. The old PostHog integration, including
 automatic crash reports, has been removed. Even if you previously set

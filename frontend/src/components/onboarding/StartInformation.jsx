@@ -25,7 +25,7 @@ export function UsagePrivacy() {
     <details className="ive-start-info">
       <summary><ChevronDown size={14} aria-hidden="true" />{t('activity.readPrivacy')}</summary>
       <div className="ive-start-document" role="region" aria-label={t('activity.readPrivacy')} tabIndex={0}>
-        {['operator', 'scope', 'transport', 'retention', 'rights'].map(key =>
+        {['operator', 'confirmation', 'scope', 'transport', 'retention', 'rights'].map(key =>
           <p key={key}>{t('activity.' + key)}</p>
         )}
       </div>

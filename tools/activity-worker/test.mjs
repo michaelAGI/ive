@@ -31,6 +31,32 @@ const send = async (db, event, opts = {}) => {
   return response.status
 }
 
+test('terms endpoint keeps only a server-side day and total and never touches active profiles', async () => {
+  const db = database()
+  const terms = {terms:'Apache-2.0'}
+  const opts = {path:'/v1/terms', date:'2026-12-27T23:59:59Z'}
+  await Promise.all(Array.from({length:6},async()=>assert.equal(await send(db,terms,opts),204)))
+  assert.equal(await send(db,terms,{...opts,date:'2026-12-28T00:00:00Z'}),204)
+  assert.deepEqual(db.rows('terms_daily'),[{day:'2026-12-27',total:6},{day:'2026-12-28',total:1}])
+  for (const table of ['activity_first','activity_receipts','activity_counts']) assert.deepEqual(db.rows(table),[])
+  assert.equal(await send(db,first),204)
+  assert.equal(db.rows('terms_daily')[0].total,6)
+})
+
+test('terms endpoint rejects any extra data, third-party requests, and unavailable storage',async()=>{
+  const db = database()
+  const terms = {terms:'Apache-2.0'}
+  const opts = {path:'/v1/terms',date:first.date}
+  for (const body of [first, {...terms,id:1}, {terms:'Apache-2.1'}, [], {}, {...terms, date:first.date}]) {
+    assert.equal(await send(db,body,opts),400)
+  }
+  for(const name of ['origin','cookie','referer']) assert.equal(await send(db,terms,{...opts,headers:{[name]:'x'}}),403)
+  assert.equal(await send(db,terms,{...opts,method:'GET'}),405)
+  assert.equal(await send(db,terms,{...opts,path:opts.path+'?a=1'}),404)
+  assert.equal(await send({},terms,opts),503)
+  assert.deepEqual(db.rows('terms_daily'),[])
+})
+
 test('one count per receipt, even with concurrent retries and a lost acknowledgement', async () => {
   const db = database()
   await Promise.all(Array.from({ length: 10 }, async () => assert.equal(await send(db, first), 204)))

@@ -43,8 +43,8 @@ export async function request(path, opts = {}) {
 }
 export const api = {
   activityStatus: signal => request('/activity', { cache: 'no-store', signal }),
-  acceptTerms: (terms, choice) => request('/activity', {
-    method: 'PUT', body: JSON.stringify({ terms, choice }), signal: AbortSignal.timeout(8000),
+  acceptTerms: (terms, choice, send) => request('/activity', {
+    method: 'PUT', body: JSON.stringify({ terms, choice, send }), signal: AbortSignal.timeout(8000),
   }),
   activityChoice: choice => request('/activity', { method: 'PUT', body: JSON.stringify({ choice }) }),
   activityReport: () => request('/activity', { method: 'POST', body: '{}' }),

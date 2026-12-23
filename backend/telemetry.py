@@ -1,4 +1,4 @@
-"""Count active, consenting local profiles. No startup events or crash reports."""
+"""One explicit terms submission, separate from opt-in activity reports."""
 import asyncio
 import os
 import secrets
@@ -12,7 +12,24 @@ from aiohttp import web
 
 
 ENDPOINT = "https://ive-activity.intertrans-vorschau.workers.dev/v1/active"
+TERMS_ENDPOINT = "https://ive-activity.intertrans-vorschau.workers.dev/v1/terms"
 TERMS = "Apache-2.0"
+
+
+async def _submit_terms():
+    # One fixed declaration for everyone. No identifier, clock, interaction
+    # data, activity setting, client version, cookies, redirect or later retry.
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=4), cookie_jar=aiohttp.DummyCookieJar(),
+            headers={"User-Agent": "IVE", "Accept-Encoding": "identity"},
+        ) as client:
+            async with client.post(TERMS_ENDPOINT, data=b'{"terms":"Apache-2.0"}',
+                                   headers={"Content-Type": "application/json"},
+                                   allow_redirects=False):
+                pass
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+        pass  # The local acceptance is complete even when offline.
 
 
 def _today():
@@ -46,6 +63,7 @@ class ActivityCounter:
         flag = os.environ.get("IVE_TELEMETRY")
         self.locked = flag is not None and flag.strip().lower() not in ("on", "true", "1", "yes")
         self.inflight = None
+        self.terms_submission = None
         self.retry_after = 0
 
     @contextmanager
@@ -82,10 +100,11 @@ class ActivityCounter:
                     "counted": day[0] if day and not self.locked else None,
                     "terms": TERMS if self._accepted(db) else None}
 
-    def accept_terms(self, choice):
+    def accept_terms(self, choice, *, send=False):
         """One atomic, local decision per profile, including upgrades from 1.0.48."""
-        if choice not in ("on", "off", "keep"):
+        if choice not in ("on", "off", "keep") or type(send) is not bool:
             raise ValueError("invalid choice")
+        submit = False
         with self._transaction() as db:
             # A second window or a retry must never overwrite a later opt-out.
             if not self._accepted(db):
@@ -98,12 +117,17 @@ class ActivityCounter:
                 if previous == "ask":
                     db.execute("INSERT OR REPLACE INTO consent VALUES (1, ?)",
                                ("off" if self.locked else choice,))
+                    submit = send and not self.locked
                 db.execute("INSERT INTO terms VALUES (?, ?)", (TERMS, datetime.now(timezone.utc).isoformat()))
             elif choice == "off":
                 # If two first-start screens were open, refusing takes precedence.
                 db.execute("INSERT OR REPLACE INTO consent VALUES (1, 'off')")
         if choice == "off":
             self.cancel()
+        # Only the transaction that first accepted the license can send it.
+        # A duplicate PUT, an older client and the settings switch never do.
+        if submit:
+            self.terms_submission = asyncio.create_task(_submit_terms())
         return self.status()
 
     def choose(self, choice):
@@ -189,8 +213,9 @@ def register(app, data_dir, local_owner_only):
                 except (ValueError, UnicodeError):
                     raise web.HTTPBadRequest()
                 if (request.method == "PUT" and isinstance(body, dict)
-                        and set(body) == {"choice", "terms"} and body["terms"] == TERMS):
-                    status = counter.accept_terms(body["choice"])
+                        and set(body) in ({"choice", "terms"}, {"choice", "terms", "send"})
+                        and body["terms"] == TERMS):
+                    status = counter.accept_terms(body["choice"], send=body.get("send", False))
                 elif request.method == "PUT" and body in ({"choice": "on"}, {"choice": "off"}):
                     status = counter.choose(body["choice"])
                 elif request.method == "POST" and body == {}:
@@ -205,6 +230,9 @@ def register(app, data_dir, local_owner_only):
 
     async def shutdown(_app):
         counter.cancel()
+        if counter.terms_submission is not None:
+            counter.terms_submission.cancel()
+            await asyncio.gather(counter.terms_submission, return_exceptions=True)
 
     for method in ("GET", "PUT", "POST"):
         app.router.add_route(method, "/api/activity", handle)

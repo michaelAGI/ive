@@ -27,6 +27,86 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    async def test_accepted_submission_only_once_during_live_retries_or_reopen(self):
+        begun, release = asyncio.Event(), asyncio.Event()
+
+        async def hold():
+            begun.set()
+            await release.wait()
+
+        app = web.Application()
+        telemetry.register(app, self.root, lambda r: None if r.headers.get('actor') == 'owner' else web.Response(status=403))
+        payload = {"terms": telemetry.TERMS, "choice": "off", "send": True}
+        with patch.object(telemetry, "_submit_terms", side_effect=hold) as submit:
+            async with TestClient(TestServer(app)) as client:
+                self.assertEqual((await client.put('/api/activity', json=payload)).status, 403)
+                async def accept(**kwargs):
+                    r = await client.put('/api/activity', json={**payload, **kwargs}, headers={'actor':'owner'})
+                    return r.status
+                for bad in [1, "true", None, []]:
+                    self.assertEqual(await accept(send=bad), 400)
+                self.assertEqual(await accept(extra="value"), 400)
+                submit.assert_not_called()
+                replies = await asyncio.wait_for(asyncio.gather(accept(), accept(), accept()), 2)
+                self.assertEqual(replies, [200] * 3)
+                await asyncio.wait_for(begun.wait(), 1)
+                self.assertFalse(release.is_set())
+                c = telemetry.ActivityCounter(self.root)
+                self.assertEqual(c.accept_terms("off", send=True)["terms"], telemetry.TERMS)
+                self.assertEqual((await c.active())["choice"], "off")
+                release.set()
+                await asyncio.sleep(0)
+                submit.assert_awaited_once_with()
+                self.submit.assert_not_awaited()
+
+    async def test_local_legacy_locked_and_previous_choices_cannot_send(self):
+        with patch.object(telemetry, "_submit_terms") as send:
+            for idx, (old, locked) in enumerate([(None,False), ("on",False), ("off",False), (None,True)]):
+                root = self.root / str(idx)
+                root.mkdir()
+                with patch.dict(os.environ, IVE_TELEMETRY="off" if locked else "on"):
+                    c = telemetry.ActivityCounter(root)
+                    if old:
+                        with c._transaction() as db:
+                            db.execute("INSERT INTO consent VALUES (1, ?)", (old,))
+                    if locked or old:
+                        c.accept_terms("keep", send=True)
+                    else:
+                        c.accept_terms("off")
+                    c.accept_terms("off", send=True)
+                    c.choose("off")
+            await asyncio.sleep(0)
+            send.assert_not_called()
+
+    async def test_declaration_is_constant_and_never_redirects_or_retries(self):
+        seen = []
+        async def receive(r):
+            seen.append((r.path, await r.read(), r.headers.get('User-Agent'), r.headers.get('Cookie')))
+            return web.Response(status=307, headers={"Location":"/other", "Set-Cookie":"id=invalid"})
+        app = web.Application()
+        app.router.add_post("/{any}", receive)
+        async with TestServer(app) as service:
+            with patch.object(telemetry, "TERMS_ENDPOINT", str(service.make_url("/terms"))):
+                c = self.counter
+                self.assertEqual(c.accept_terms("off", send=True)["terms"], telemetry.TERMS)
+                await c.terms_submission
+                c.accept_terms("off", send=True)
+                await asyncio.sleep(0)
+        self.assertEqual(seen, [('/terms', b'{"terms":"Apache-2.0"}', 'IVE', None)])
+        self.assertEqual(telemetry.ActivityCounter(self.root).status()["choice"], "off")
+
+    async def test_offline_submission_is_not_queued(self):
+        with patch.object(telemetry.aiohttp, "ClientSession", side_effect=OSError("offline")) as http:
+            self.counter.accept_terms("on", send=True)
+            await self.counter.terms_submission
+            reopened = telemetry.ActivityCounter(self.root)
+            self.assertEqual(reopened.status()["terms"], telemetry.TERMS)
+            await reopened.active()
+            reopened.accept_terms("on", send=True)
+            await asyncio.sleep(0)
+            self.assertEqual(http.call_count, 1)
+            self.assertEqual(self.submit.await_count, 1)
+
     async def test_no_consent_or_background_reports(self):
         c = self.counter
         self.assertEqual(c.status()["choice"], "ask")
