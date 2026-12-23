@@ -142,7 +142,7 @@
   .ive-start-sheet { padding: 14px 20px 20px; }
   .ive-start-actions { grid-auto-flow: row; gap: 8px; margin-top: 14px; }
 }
-@media (max-height: 540px) {
+@media (max-height: 640px) {
   .ive-start { padding-block: 10px; }
   .ive-start-top { margin: -5px -5px 0 -9px; }
   .ive-start-top .ive-mark { width: 42px; height: 42px; }
@@ -153,6 +153,6 @@
   .ive-start-count { margin-top: 9px; padding-top: 12px; }
   .ive-start-actions { margin-top: 10px; }
 }
-@media (min-width: 430px) and (max-height: 540px) {
+@media (min-width: 430px) and (max-height: 640px) {
   .ive-start-actions { grid-auto-flow: column; }
 }
