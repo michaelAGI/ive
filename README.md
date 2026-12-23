@@ -165,10 +165,16 @@ ive uninstall       # stop IVE, remove its hooks, the app folder and the ive com
 - **Your existing logins.** Sessions use the login of the CLI you already have.
   You don't need to give IVE an API key to work with your coding CLIs.
 
-## Optional anonymous usage count
+## First launch and optional usage statistics
 
-Off by default. The local owner can opt in once or change their choice in
-**Settings → General Settings → Anonymous usage count**. Running with
+The first time you open IVE on this Mac, you can read the [Apache License 2.0](LICENSE)
+and [notices](NOTICE) offline. Select **Start without statistics** or **Start with
+statistics** to accept the license. Both options open the same workspace. If you
+already chose a setting in 1.0.48, **Accept and start** keeps it. The license
+version and acceptance time are saved locally for this profile.
+
+Usage counting is off until you opt in. You can change your choice at any time
+in **Settings → General Settings → Anonymous usage count**. Running with
 `IVE_TELEMETRY=off` forces it off. The old PostHog integration, including
 automatic crash reports, has been removed. Even if you previously set
 `IVE_TELEMETRY=on`, the new counter waits for your permission.
@@ -181,8 +187,9 @@ Different profiles or a reset of local data may count separately.
 
 On an active day the [local service](backend/telemetry.py) sends the UTC date
 and random, independent one-use codes to our [Cloudflare Worker](tools/activity-worker/).
-It retries failed deliveries on later activity. After acknowledgement the
-profile keeps only completion markers in `activity-v1.sqlite3`. There is no
+It retries failed deliveries on later activity. After acknowledgement it
+replaces pending codes with completion markers in `activity-v1.sqlite3`. The
+same local file stores your preferences and license acceptance. There is no
 persistent device ID. No project names, prompts, keys, file content, session
 counts or crash details are included.
 

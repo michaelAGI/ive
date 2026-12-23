@@ -10,96 +10,210 @@ let browser
 before(async () => { browser = await engine.launch(); if (out) await mkdir(out, { recursive:true }) })
 after(async () => browser?.close())
 
-async function open({ lang = 'en', width = 1280, choice = 'ask', local = true, locked = false } = {}) {
+async function open({ lang = 'en', width = 1280, choice = 'ask', local = true, locked = false,
+                      accepted = false, fail = '', theme = 'light', height = 760, first = false } = {}) {
   const f = await createTourFixture(browser, {
-    width, height: 760, timeout: 5000,
-    settings: { ui_language: lang, product_tour_version: '2' },
+    width, height, theme, timeout: 6000,
+    settings: { ui_language: lang, product_tour_version: first ? '0' : '2' },
     workspaces: [{ id:'w', name:'Orbit', path:'/isolated/app' }],
     sessions: [{ id:'s1', workspace_id:'w', name:'Fix sign-in', cli_type:'codex', status:'idle',
       agentState:'idle', pty_alive:true, session_type:'worker', archived:0, tags:[] }],
     storage: {
+      'ive.ui-language': lang,
       'ive.experience-mode.v1': { mode: lang === 'de' ? 'chat' : 'dev' },
-      'ive.terminal-colors.v1': { name: lang === 'de' ? 'Codex · Clear Dark' : 'app', custom:null },
+      'ive.terminal-colors.v1': { name: 'app', custom:null },
       'ive.operator-desk': { activeWorkspaceId:'w', activeSessionId:'s1', openTabs:['s1'], showHome:false, sessionFocus:true },
     },
   })
   const p = f.page
-  const state = { choice, locked, counted: null }
+  const state = { choice, locked, counted: null, terms: accepted ? 'Apache-2.0' : null }
   const calls = []
+  let failure = fail
   await p.route('**/api/whoami', r => r.fulfill({ json:{ actor_kind:local ? 'localhost' : 'owner_device',
     is_local_owner:local, mode:'full', label:'Isolated test' } }))
   await p.route('**/api/activity', async r => {
     const method = r.request().method()
     const body = method === 'GET' ? null : r.request().postDataJSON()
     calls.push({ method, body })
-    if (method === 'PUT') state.choice = body.choice
-    const offered = method === 'POST' && !!body.offer && state.choice === 'ask'
-    if (offered) state.choice = 'off'
-    if (method === 'POST' && !body.offer && state.choice === 'on') state.counted = new Date().toISOString().slice(0,10)
-    return r.fulfill({ json:{...state, offered} })
+    if (failure === method) {
+      failure = ''
+      return r.fulfill({ status:503, json:{error:'Unavailable'} })
+    }
+    if (method === 'PUT') {
+      if (body.terms) state.terms = body.terms
+      if (body.choice !== 'keep') state.choice = body.choice
+    }
+    if (method === 'POST' && state.choice === 'on' && state.terms) state.counted = new Date().toISOString().slice(0,10)
+    return r.fulfill({ json:{...state} })
   })
   await p.goto('http://ive-guide.test/#session-s1')
-  await p.locator(width < 768 ? '[data-phone-session-head]' : '[data-notification-bell]:visible').waitFor()
-  await p.waitForFunction(() => !document.querySelector('[data-connection-notice]'))
-  await p.clock.install()
-  return { ...f, calls, state, p, notice:p.locator('.ive-activity-notice'), filter:p.locator('.ive-sidebar-filter input') }
+  const start = p.locator('[data-desktop-start]')
+  const workspace = p.locator(width < 768 ? '[data-phone-session-head]' : '[data-notification-bell]:visible')
+  if (local && !accepted) await start.waitFor()
+  else await workspace.waitFor()
+  return { ...f, calls, state, p, start, workspace, filter:p.locator('.ive-sidebar-filter input') }
 }
 
+async function opened(f) {
+  await f.workspace.waitFor()
+  await f.p.waitForFunction(() => !document.querySelector('[data-connection-notice]'))
+  assert.equal(await f.start.count(), 0)
+}
 async function work(f) {
   await f.filter.click()
   await f.p.clock.fastForward(11_000)
   await f.filter.press('F')
   await f.p.clock.fastForward(3_200)
 }
+const writes = f => f.calls.filter(c=>c.method!=='GET')
+async function shot(f,name) {
+  if (out) await f.p.screenshot({path:out+'/'+engine.name()+'-'+name+'.png'})
+}
 
 for (const lang of ['en', 'de']) {
-  test('one-time choice in '+lang+' and settings, only active after consent', async () => {
-    const f = await open({ lang, width:lang === 'de' ? 860 : 1280 })
-    const { p, calls, notice, filter } = f
+  test('one startup decision, no interrupt during work, and later change in '+lang, async () => {
+    const f = await open({ lang, width:lang === 'de' ? 1000 : 1280, theme:lang === 'de' ? 'light' : 'dark' })
+    const { p, calls, start, filter } = f
     try {
+      const expected = lang === 'de' ? 'off' : 'on'
+      await start.getByRole('heading', {name:lang==='de' ? 'IVE starten' : 'Start IVE'}).waitFor()
+      assert.equal(await f.workspace.count(), 0)
+      assert.equal(await filter.count(), 0)
+      assert.equal(await start.locator('.ive-start-actions button').count(),2)
+      await shot(f,'start-'+lang)
+      await p.keyboard.press('Escape')
+      await p.keyboard.press('Enter')
+      assert.equal(await start.count(),1)
+      await start.locator('summary').first().click()
+      assert.match(await start.locator('pre').first().textContent(), /Apache License[\s\S]*Version 2\.0/)
+      assert.match(await start.locator('pre').last().textContent(), /AIFOREU GmbH/)
+      await shot(f,'terms-'+lang)
+      await start.locator('summary').first().click()
+      await start.locator('summary').last().click()
+      assert.match(await start.locator('details[open]').textContent(),/Cloudflare/)
+      await start.locator('summary').last().click()
+      assert.deepEqual(writes(f),[])
+      await start.getByRole('button',{name:lang==='de'?'Ohne Statistik starten':'Start with statistics'}).click()
+      await opened(f)
+      await p.clock.install()
       await p.clock.fastForward(120_000)
-      assert.equal(calls.filter(c => c.method !== 'GET').length, 0)
+      assert.deepEqual(writes(f),[{method:'PUT',body:{terms:'Apache-2.0',choice:expected}}])
       await work(f)
-      await notice.waitFor()
+      await work(f)
       assert.equal(await filter.evaluate(el => document.activeElement === el), true)
-      assert.deepEqual(calls.filter(c => c.method !== 'GET'), [{ method:'POST', body:{offer:true} }])
-      assert.ok(await notice.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
-      if (out) await p.screenshot({path:out+'/'+engine.name()+'-activity-'+lang+'.png'})
-      await notice.getByRole('button', { name:lang==='de' ? 'Nein danke' : 'Allow' }).click()
-      await notice.waitFor({state:'hidden'})
-      await work(f)
-      await work(f)
-      assert.equal(f.state.choice, lang==='de' ? 'off' : 'on')
-      assert.deepEqual(calls.filter(c=>c.method==='POST' && !c.body.offer).map(c=>c.body), lang==='de' ? [] : [{}])
+      assert.equal(await p.locator('.ive-activity-notice').count(),0)
+      assert.equal(f.state.choice,expected)
+      assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>c.body), expected==='off' ? [] : [{}])
       await p.reload()
+      await opened(f)
       await p.getByRole('button',{name:/^(Settings|Einstellungen)$/}).first().click()
       await p.locator('[data-settings-nav="general-settings"]').click()
       const toggle = p.locator('[data-activity-setting] [role="switch"]')
       await toggle.waitFor()
-      assert.equal(await toggle.getAttribute('aria-checked'), String(lang==='en'))
-      if (out) await p.screenshot({path:out+'/'+engine.name()+'-settings-'+lang+'.png'})
+      assert.equal(await toggle.getAttribute('aria-checked'), String(expected==='on'))
+      await shot(f,'settings-'+lang)
       await toggle.click()
-      await p.locator('[data-activity-setting] [aria-checked="'+String(lang!=='en')+'"]').waitFor()
-      assert.equal(f.state.choice, lang==='de' ? 'on' : 'off')
+      await p.locator('[data-activity-setting] [aria-checked="'+String(expected!=='on')+'"]').waitFor()
+      assert.equal(f.state.choice, expected==='off' ? 'on' : 'off')
       await p.reload()
+      await opened(f)
       await work(f)
-      assert.equal(await notice.count(), 0)
-      assert.equal(calls.filter(c=>c.method==='POST' && c.body.offer).length, 1)
-      assert.equal(calls.filter(c=>c.method==='POST' && !c.body.offer).length, 1)
-      assert.equal(f.unexpected.filter(r=>r.reason?.includes('external')).length, 0)
+      assert.equal(calls.filter(c=>c.method==='POST').length,1)
+      assert.equal(calls.filter(c=>c.body?.terms).length,1)
+      assert.deepEqual(f.errors,[])
+      assert.equal(f.unexpected.filter(r=>r.reason?.includes('external')).length,0)
     } finally { await f.context.close() }
   })
 }
 
-for (const options of [{local:false}, {locked:true,choice:'off'}, {width:390}]) {
+for(const options of [{choice:'on'},{choice:'off'}, {locked:true,choice:'off'}]) {
+  test('upgrade keeps the local preference '+JSON.stringify(options), async () => {
+    const f=await open(options)
+    try{
+      const buttons=f.start.locator('.ive-start-actions button')
+      assert.equal(await buttons.count(),1)
+      await buttons.click()
+      await opened(f)
+      assert.deepEqual(writes(f),[{method:'PUT',body:{terms:'Apache-2.0',choice:'keep'}}])
+      assert.equal(f.state.choice,options.choice)
+      await f.p.reload()
+      await opened(f)
+      await f.p.clock.install()
+      await work(f)
+      assert.equal(f.calls.filter(c=>c.method==='POST').length,options.choice==='on'?1:0)
+    }finally{await f.context.close()}
+  })
+}
+
+for (const options of [{local:false},{width:390,local:false},{accepted:true,locked:true,choice:'off'},{accepted:true,width:390,choice:'on'}]) {
   test('no activity from excluded context '+JSON.stringify(options), async () => {
     const f = await open(options)
     try {
+      await opened(f)
+      await f.p.clock.install()
       if (!options.width) await work(f)
       else { await f.p.mouse.click(100, 220); await f.p.clock.fastForward(15_000); await f.p.mouse.click(100,220) }
       await f.p.clock.fastForward(5000)
-      assert.equal(await f.notice.count(),0)
-      assert.equal(f.calls.filter(c=>c.method!=='GET').length,0)
+      if (!options.local && !options.accepted) assert.equal(f.calls.length,0)
+      assert.equal(writes(f).length,0)
     } finally { await f.context.close() }
   })
 }
+
+for (const fail of ['GET','PUT']) {
+  test('connection error and recovery '+fail, async()=>{
+    const f=await open({fail})
+    try{
+      if(fail==='PUT') await f.start.getByRole('button',{name:'Start without statistics'}).click()
+      await f.start.getByRole('alert').waitFor()
+      assert.equal(await f.workspace.count(),0)
+      assert.equal(f.state.terms,null)
+      if(fail==='GET') await f.start.getByRole('button',{name:'Try again'}).click()
+      await f.start.getByRole('button',{name:'Start without statistics'}).click()
+      await opened(f)
+      assert.equal(f.state.choice,'off')
+      assert.equal(f.calls.filter(c=>c.method==='POST').length,0)
+    }finally{await f.context.close()}
+  })
+}
+
+test('a fresh profile sees the license before onboarding, one click starts setup',async()=>{
+  const f=await open({first:true,lang:'de'})
+  try{
+    const guide=f.p.locator('[data-ive-onboarding]').getByRole('dialog')
+    assert.equal(await guide.count(),0)
+    await f.start.getByRole('button',{name:'Mit Statistik starten'}).click()
+    await guide.waitFor()
+    assert.equal(await f.start.count(),0)
+    assert.deepEqual(writes(f),[{method:'PUT',body:{terms:'Apache-2.0',choice:'on'}}])
+    assert.equal(f.data.settings.product_tour_version,'0')
+  }finally{await f.context.close()}
+})
+
+test('an earlier decision in another window is recognized without a second click',async()=>{
+  const f=await open()
+  try{
+    f.state.terms='Apache-2.0'
+    f.state.choice='off'
+    await f.p.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await opened(f)
+    assert.deepEqual(writes(f),[])
+  }finally{await f.context.close()}
+})
+
+test('small Mac window, language, keyboard, and no default choice',async()=>{
+  const f=await open({width:490,height:480})
+  try{
+    await f.start.getByRole('button',{name:'Deutsch'}).click()
+    await f.start.getByRole('heading',{name:'IVE starten'}).waitFor()
+    await shot(f,'narrow-de')
+    assert.ok(await f.start.locator('.ive-start-actions').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
+    await f.start.locator('summary').first().click()
+    assert.ok(await f.p.locator('.ive-start').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+    await f.start.locator('summary').first().click()
+    await f.start.getByRole('button',{name:'Ohne Statistik starten'}).focus()
+    await f.p.keyboard.press('Enter')
+    await opened(f)
+    assert.equal(f.state.choice,'off')
+  }finally{await f.context.close()}
+})

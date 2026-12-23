@@ -2049,9 +2049,6 @@ html:not([data-terminal-profile]) .ive-notification-region {
 .ive-notification-shell { pointer-events:auto; flex-shrink:0; border:1px solid var(--x-line); border-radius:14px; background:var(--x-surface); box-shadow:0 12px 30px -12px #09122266,0 3px 8px #09122224; overflow:hidden; animation:ive-notice-arrive 180ms ease-out; }
 .ive-notification-shell > div { border:0; border-radius:0; box-shadow:none; }
 .ive-notice { padding:16px; font-size:12px; line-height:1.55; }
-.ive-notification-region.ive-activity-notice { max-height:calc(100dvh - 96px); }
-.ive-toasts ~ .ive-activity-notice { visibility:hidden; }
-.ive-activity-notice .ive-notification-shell { flex-shrink:1; overflow:auto; }
 .ive-notice-heading { display:flex; align-items:flex-start; gap:10px; }
 .ive-notice-title { flex:1; min-width:0; }
 .ive-notice h2 { margin:2px 0 0; font-family:var(--font-sans); font-size:14px; line-height:1.4; font-weight:600; letter-spacing:-.015em; color:var(--x-ink); }

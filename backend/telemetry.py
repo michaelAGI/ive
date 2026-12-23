@@ -12,6 +12,7 @@ from aiohttp import web
 
 
 ENDPOINT = "https://ive-activity.intertrans-vorschau.workers.dev/v1/active"
+TERMS = "Apache-2.0"
 
 
 def _today():
@@ -56,6 +57,7 @@ class ActivityCounter:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("CREATE TABLE IF NOT EXISTS consent (id INTEGER PRIMARY KEY, choice TEXT NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS terms (version TEXT PRIMARY KEY, accepted_at TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS marks (kind TEXT PRIMARY KEY, start TEXT NOT NULL, ticket TEXT)")
                 yield db
         finally:
@@ -66,29 +68,58 @@ class ActivityCounter:
         row = db.execute("SELECT choice FROM consent WHERE id=1").fetchone()
         return row[0] if row else "ask"
 
+    @staticmethod
+    def _accepted(db):
+        return db.execute("SELECT 1 FROM terms WHERE version=?", (TERMS,)).fetchone() is not None
+
     def status(self):
-        if self.locked or not self.path.exists():
-            return {"choice": "off" if self.locked else "ask", "locked": self.locked, "counted": None}
+        if not self.path.exists():
+            return {"choice": "off" if self.locked else "ask", "locked": self.locked,
+                    "counted": None, "terms": None}
         with self._transaction() as db:
             day = db.execute("SELECT start FROM marks WHERE kind='day' AND ticket IS NULL").fetchone()
-            return {"choice": self._choice(db), "locked": False, "counted": day[0] if day else None}
+            return {"choice": "off" if self.locked else self._choice(db), "locked": self.locked,
+                    "counted": day[0] if day and not self.locked else None,
+                    "terms": TERMS if self._accepted(db) else None}
 
-    def choose(self, choice):
-        """Claim a one-time invitation or save an explicit decision."""
-        if self.locked:
-            return {**self.status(), "offered": False}
-        if choice not in ("on", "off", "offer"):
+    def accept_terms(self, choice):
+        """One atomic, local decision per profile, including upgrades from 1.0.48."""
+        if choice not in ("on", "off", "keep"):
             raise ValueError("invalid choice")
         with self._transaction() as db:
-            offered = choice == "offer" and self._choice(db) == "ask"
-            if offered or choice != "offer":
-                # Closing, ignoring or losing the prompt always means off.
-                db.execute("INSERT OR REPLACE INTO consent VALUES (1, ?)",
-                           ("on" if choice == "on" else "off",))
+            # A second window or a retry must never overwrite a later opt-out.
+            if not self._accepted(db):
+                previous = self._choice(db)
+                if self.locked or previous != "ask":
+                    if choice != "keep":
+                        raise ValueError("existing preference")
+                elif choice == "keep":
+                    raise ValueError("missing preference")
+                if previous == "ask":
+                    db.execute("INSERT OR REPLACE INTO consent VALUES (1, ?)",
+                               ("off" if self.locked else choice,))
+                db.execute("INSERT INTO terms VALUES (?, ?)", (TERMS, datetime.now(timezone.utc).isoformat()))
+            elif choice == "off":
+                # If two first-start screens were open, refusing takes precedence.
+                db.execute("INSERT OR REPLACE INTO consent VALUES (1, 'off')")
+        if choice == "off":
+            self.cancel()
+        return self.status()
+
+    def choose(self, choice):
+        """Change the optional counter independently of license acceptance."""
+        if self.locked:
+            return self.status()
+        if choice not in ("on", "off"):
+            raise ValueError("invalid choice")
+        with self._transaction() as db:
+            if choice == "on" and not self._accepted(db):
+                raise ValueError("terms not yet accepted")
+            db.execute("INSERT OR REPLACE INTO consent VALUES (1, ?)", (choice,))
         if choice == "off":
             self.cancel()
         self.retry_after = 0
-        return {**self.status(), "offered": offered}
+        return self.status()
 
     def cancel(self):
         if self.inflight:
@@ -96,7 +127,7 @@ class ActivityCounter:
 
     def _reserve(self, periods):
         with self._transaction() as db:
-            if self._choice(db) != "on":
+            if not self._accepted(db) or self._choice(db) != "on":
                 return None
             event = {"date": periods["day"]}
             for kind, start in periods.items():
@@ -157,14 +188,17 @@ def register(app, data_dir, local_owner_only):
                     body = await request.json()
                 except (ValueError, UnicodeError):
                     raise web.HTTPBadRequest()
-                if request.method == "PUT" and body in ({"choice": "on"}, {"choice": "off"}):
+                if (request.method == "PUT" and isinstance(body, dict)
+                        and set(body) == {"choice", "terms"} and body["terms"] == TERMS):
+                    status = counter.accept_terms(body["choice"])
+                elif request.method == "PUT" and body in ({"choice": "on"}, {"choice": "off"}):
                     status = counter.choose(body["choice"])
-                elif request.method == "POST" and body == {"offer": True}:
-                    status = counter.choose("offer")
                 elif request.method == "POST" and body == {}:
                     status = await counter.active()
                 else:
                     raise web.HTTPBadRequest()
+        except ValueError:
+            raise web.HTTPBadRequest()
         except (OSError, sqlite3.Error):
             return web.json_response({"error": "Activity preference unavailable"}, status=503)
         return web.json_response(status, headers={"Cache-Control": "no-store"})

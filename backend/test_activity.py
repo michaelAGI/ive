@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import date
@@ -31,19 +32,86 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c.status()["choice"], "ask")
         await c.active()
         self.assertFalse(c.path.exists())
-        self.assertTrue(c.choose("offer")["offered"])
-        self.assertFalse(telemetry.ActivityCounter(self.root).choose("offer")["offered"])
+        self.assertIsNone(c.status()["terms"])
+        with self.assertRaises(ValueError):
+            c.choose("on")
+        with self.assertRaises(ValueError):
+            c.accept_terms("keep")
+        self.assertIsNone(c.status()["terms"])
+        self.assertEqual(c.accept_terms("off")["terms"], "Apache-2.0")
+        self.assertEqual(telemetry.ActivityCounter(self.root).status(), c.status())
         self.assertEqual(c.status()["choice"], "off")
         await c.active()
         c.choose("on")
-        self.assertFalse(c.choose("offer")["offered"])
         self.assertEqual(c.status()["choice"], "on")
         c.choose("off")
         await c.active()
         self.submit.assert_not_awaited()
 
+    async def test_first_start_is_one_local_action_and_stale_tabs_cannot_enable(self):
+        a = self.counter
+        b = telemetry.ActivityCounter(self.root)
+        self.assertEqual(a.status(), b.status())
+        self.assertFalse(a.path.exists())
+        self.assertEqual(a.accept_terms("on")["choice"], "on")
+        self.assertEqual(b.accept_terms("off")["choice"], "off")
+        self.assertEqual(a.accept_terms("on")["choice"], "off")
+        with a._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM terms").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM marks").fetchone()[0], 0)
+        await b.active()
+        self.submit.assert_not_awaited()
+
+    async def test_upgrade_preserves_both_prior_choices_and_receipts(self):
+        for choice in ("off", "on"):
+            directory = self.root / choice
+            directory.mkdir()
+            c = telemetry.ActivityCounter(directory)
+            db = sqlite3.connect(c.path)
+            with db:
+                db.execute("CREATE TABLE consent (id INTEGER PRIMARY KEY, choice TEXT NOT NULL)")
+                db.execute("INSERT INTO consent VALUES (1, ?)", (choice,))
+                db.execute("CREATE TABLE marks (kind TEXT PRIMARY KEY, start TEXT NOT NULL, ticket TEXT)")
+                db.execute("INSERT INTO marks VALUES ('first', 'once', NULL)")
+            db.close()
+            self.assertIsNone(c.status()["terms"])
+            self.assertEqual(c.status()["choice"], choice)
+            await c.active()
+            self.submit.assert_not_awaited()
+            with self.assertRaises(ValueError):
+                c.accept_terms("on" if choice == "off" else "off")
+            self.assertEqual(c.accept_terms("keep")["choice"], choice)
+            self.assertEqual(telemetry.ActivityCounter(directory).status()["terms"], "Apache-2.0")
+            with c._transaction() as db:
+                self.assertEqual(db.execute("SELECT kind, start, ticket FROM marks").fetchall(),
+                                 [("first", "once", None)])
+        self.submit.assert_not_awaited()
+
+    async def test_locked_profile_can_accept_terms_without_opting_in(self):
+        with patch.dict(os.environ, {"IVE_TELEMETRY": "off"}):
+            c = telemetry.ActivityCounter(self.root)
+            with self.assertRaises(ValueError):
+                c.accept_terms("on")
+            status = c.accept_terms("keep")
+            self.assertTrue(status["locked"])
+            self.assertEqual(status["terms"], "Apache-2.0")
+            self.assertEqual(status["choice"], "off")
+        self.assertEqual(self.counter.status()["choice"], "off")
+        await self.counter.active()
+        self.submit.assert_not_awaited()
+
+    async def test_interrupted_acceptance_rolls_back_both_decisions(self):
+        with self.counter._transaction() as db:
+            db.execute("CREATE TRIGGER fail BEFORE INSERT ON terms BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.counter.accept_terms("on")
+        self.assertIsNone(self.counter.status()["terms"])
+        self.assertEqual(self.counter.status()["choice"], "ask")
+        await self.counter.active()
+        self.submit.assert_not_awaited()
+
     async def test_restart_parallel_windows_and_no_identifiers(self):
-        self.counter.choose("on")
+        self.counter.accept_terms("on")
         await asyncio.gather(*(self.counter.active() for _ in range(10)))
         self.submit.assert_awaited_once()
         event = self.submit.await_args.args[0]
@@ -61,7 +129,7 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT COUNT(ticket) FROM marks").fetchone()[0], 0)
 
     async def test_new_active_days_monday_and_month(self):
-        self.counter.choose("on")
+        self.counter.accept_terms("on")
         for value in ("2026-12-27", "2026-12-28", "2026-12-31", "2027-01-01", "2027-01-04"):
             with patch.object(telemetry, "_today", return_value=date.fromisoformat(value)):
                 self.assertEqual((await self.counter.active())["counted"], value)
@@ -75,7 +143,7 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_lost_reply_offline_restart_and_retry_across_days(self):
         c = self.counter
-        c.choose("on")
+        c.accept_terms("on")
         self.submit.side_effect = [OSError(), False, True]
         with patch.object(telemetry, "_today", return_value=date(2026, 12, 21)):
             self.assertIsNone((await c.active())["counted"])
@@ -98,7 +166,7 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(30)
 
         self.submit.side_effect = hold
-        self.counter.choose("on")
+        self.counter.accept_terms("on")
         active = asyncio.create_task(self.counter.active())
         await asyncio.wait_for(started.wait(), 1)
         self.counter.choose("off")
@@ -107,7 +175,7 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
         self.submit.assert_awaited_once()
 
     async def test_explicit_environment_veto(self):
-        self.counter.choose("on")
+        self.counter.accept_terms("on")
         with patch.dict(os.environ, {"IVE_TELEMETRY": "off"}):
             forced = telemetry.ActivityCounter(self.root)
         self.assertTrue(forced.status()["locked"])
@@ -128,16 +196,18 @@ class ActiveUseTests(unittest.IsolatedAsyncioTestCase):
                 r = await client.request(method, "/api/activity", json={"choice":"on"})
                 self.assertEqual(r.status, 403)
             local = {"test-actor":"local"}
-            for bad in ({"choice":True}, {"choice":"on", "extra":1}, [], {"choice":"ask"}):
+            for bad in ({"choice":True}, {"choice":"on", "extra":1}, [], {"choice":"ask"},
+                        {"choice":"on"}, {"terms":"Apache-2.0"}, {"terms":"other","choice":"on"},
+                        {"terms":"Apache-2.0","choice":"keep"}, {"terms":"Apache-2.0","choice":True}):
                 r = await client.put("/api/activity", headers=local, json=bad)
                 self.assertEqual(r.status, 400)
             r = await client.post("/api/activity", headers=local, json={"offer": True})
-            self.assertTrue((await r.json())["offered"])
-            r = await client.put("/api/activity", headers=local, json={"choice":"on"})
+            self.assertEqual(r.status, 400)
+            r = await client.put("/api/activity", headers=local, json={"terms":"Apache-2.0","choice":"on"})
             self.assertEqual((await r.json())["choice"], "on")
             self.submit.assert_not_awaited()
             self.assertEqual((await client.post("/api/activity", headers=local, json={"text":"secret"})).status, 400)
             r = await client.post("/api/activity", headers=local, json={})
-            self.assertEqual(set(await r.json()), {"counted","locked","choice"})
+            self.assertEqual(set(await r.json()), {"counted","locked","choice","terms"})
             self.assertEqual(r.headers["Cache-Control"], "no-store")
             self.submit.assert_awaited_once()

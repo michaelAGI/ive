@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChartNoAxesColumn } from 'lucide-react'
+import { UsagePrivacy } from '../onboarding/StartInformation'
 import { Button } from '../ui'
 import { api } from '../../lib/api'
 import { watchActiveUse } from '../../lib/activeUse'
@@ -16,12 +16,24 @@ function useActivityChoice(local) {
   useEffect(() => {
     if (!local) { setStatus(null); return }
     let active = true
-    const refresh = () => api.activityStatus().then(s => {
-      if (active) { setStatus(s); setError(false) }
-    }).catch(() => { if (active) setError(true) })
+    let version = 0
+    const refresh = async () => {
+      const current = ++version
+      try {
+        const next = await api.activityStatus()
+        if (active && current === version) { setStatus(next); setError(false) }
+      } catch {
+        if (active && current === version) { setStatus(null); setError(true) }
+      }
+    }
     refresh()
     window.addEventListener(changed, refresh)
-    return () => { active = false; window.removeEventListener(changed, refresh) }
+    window.addEventListener('focus', refresh)
+    return () => {
+      active = false
+      window.removeEventListener(changed, refresh)
+      window.removeEventListener('focus', refresh)
+    }
   }, [local])
 
   async function save(choice) {
@@ -39,49 +51,14 @@ function useActivityChoice(local) {
   return { status, save, saving, error }
 }
 
-export function ActivityNotice({ local, working }) {
-  const t = useT()
-  const { status, save, saving, error } = useActivityChoice(local)
-  const [visible, setVisible] = useState(false)
+// Mounted only in the local desktop workspace. This never displays a prompt.
+export function ActivityReporter({ local, working }) {
+  const { status } = useActivityChoice(local)
   useEffect(() => {
-    if (!local || !working) { setVisible(false); return }
-    let active = true
-    const unwatch = watchActiveUse({
-      status,
-      canOffer: () => !Array.from(document.querySelectorAll(
-        '[role="dialog"], [aria-modal="true"], [data-needs-you-card], [data-prompt-menu], .ive-toasts',
-      )).some(el => el.getClientRects().length),
-      offer: async () => {
-        const next = await api.activityOffer()
-        if (active && next?.offered && document.hasFocus() && document.visibilityState === 'visible') setVisible(true)
-        if (active) window.dispatchEvent(new Event(changed))
-        return next
-      },
-      report: api.activityReport,
-    })
-    return () => { active = false; unwatch?.() }
+    if (!local || !working) return
+    return watchActiveUse({ status, report: api.activityReport })
   }, [local, working, status])
-  if (!visible || !local || !working) return null
-  const answer = async choice => { if (await save(choice)) setVisible(false) }
-  return (
-    <aside className="ive-notification-region ive-activity-notice" aria-labelledby="ive-activity-question">
-      <div className="ive-notification-shell">
-        <div className="ive-notice">
-          <div className="ive-notice-heading">
-            <ChartNoAxesColumn size={18} aria-hidden="true" />
-            <h2 id="ive-activity-question">{t('activity.question')}</h2>
-          </div>
-          <p className="mt-2 text-x-ink-secondary">{t('activity.description')}</p>
-          <p className="mt-1 text-x-muted">{t('activity.control')}</p>
-          {error && <p role="alert">{t('activity.error')}</p>}
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <Button disabled={saving} onClick={() => answer('off')}>{t('activity.decline')}</Button>
-            <Button disabled={saving} onClick={() => answer('on')}>{t('activity.allow')}</Button>
-          </div>
-        </div>
-      </div>
-    </aside>
-  )
+  return null
 }
 
 export function ActivitySettings() {
@@ -96,6 +73,7 @@ export function ActivitySettings() {
         <h3 className="text-sm font-semibold text-x-ink">{t('activity.title')}</h3>
         <p id="ive-activity-details" className="mt-1 text-xs leading-relaxed text-x-ink-secondary">{t('activity.description')}</p>
         <p className="mt-1 text-xs leading-relaxed text-x-muted">{t('activity.privacy')}</p>
+        <UsagePrivacy />
         {status?.locked && <p className="mt-1 text-xs text-x-muted">{t('activity.locked')}</p>}
         {error && <p className="mt-1 text-xs text-x-danger" role="alert">{t('activity.error')}</p>}
       </div>

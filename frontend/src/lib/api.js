@@ -42,9 +42,11 @@ export async function request(path, opts = {}) {
   return body;
 }
 export const api = {
-  activityStatus: () => request('/activity', { cache: 'no-store' }),
+  activityStatus: signal => request('/activity', { cache: 'no-store', signal }),
+  acceptTerms: (terms, choice) => request('/activity', {
+    method: 'PUT', body: JSON.stringify({ terms, choice }), signal: AbortSignal.timeout(8000),
+  }),
   activityChoice: choice => request('/activity', { method: 'PUT', body: JSON.stringify({ choice }) }),
-  activityOffer: () => request('/activity', { method: 'POST', body: JSON.stringify({ offer: true }) }),
   activityReport: () => request('/activity', { method: 'POST', body: '{}' }),
   deviceHubStatus: (refresh = false) => request('/device-hub/status' + (refresh ? '?refresh=1' : '')),
   deviceHubAction: (operation, data = {}) => request(`/device-hub/${operation}`, {
@@ -1179,7 +1181,7 @@ export const api = {
       token
     })
   }),
-  whoami: () => request('/whoami'),
+  whoami: signal => request('/whoami', { cache: 'no-store', signal }),
   listAuthSessions: () => request('/sessions/auth'),
   revokeAuthSession: id => request(`/sessions/auth/${id}/revoke`, {
     method: 'POST'

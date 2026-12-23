@@ -8,7 +8,7 @@ import useCostPoll from './hooks/useCostPoll'
 import useCatchUp, { touchLastSeen } from './hooks/useCatchUp'
 import useTaskAttention from './hooks/useTaskAttention'
 import { watchGitHubStarPrompt } from './lib/githubStarPrompt'
-import { ActivityNotice } from './components/settings/ActivityCount'
+import { ActivityReporter } from './components/settings/ActivityCount'
 import { isShellSession } from './lib/sessionStatus'
 import AppShell from './components/shell/AppShell'
 import NavSidebar from './components/shell/NavSidebar'
@@ -103,7 +103,6 @@ import useStore from './state/store'
 import useExperienceMode from './state/experienceMode'
 import { operatorDeskChanged, persistOperatorDesk, restoreOperatorDesk, runningSessionTabs } from './lib/operatorDesk'
 import { toggleTheme } from './lib/theme'
-import { loadLanguageSetting } from './lib/i18n'
 import { installRouter, viewOf } from './lib/route'
 import { api } from './lib/api'
 import { typeInTerminalUnlessQuestion } from './lib/terminal'
@@ -124,13 +123,6 @@ export default function App() {
   useWebSocket()
   useSessionAttention()
   const onboarding = useOnboarding()
-
-  // Load AuthContext (mode/actor_kind/label) once on boot. The ModeBadge
-  // also self-loads if it ever mounts before this fires.
-  const loadWhoami = useStore((s) => s.loadWhoami)
-  useEffect(() => { loadWhoami() }, [loadWhoami])
-  // UI language: the app setting wins over the browser's stored choice.
-  useEffect(() => { loadLanguageSetting() }, [])
 
   // Load the CLI profile matrix once at boot so every surface uses the same
   // active CLI/model/permission source of truth.
@@ -1793,7 +1785,7 @@ export default function App() {
           <SessionRenameDialog />
           <ToastBoundary><NotificationToast sideChatOpen={showSideChat} /></ToastBoundary>
           <ToastBoundary>
-            <ActivityNotice local={currentAuth?.is_local_owner === true && !isMobile && connected}
+            <ActivityReporter local={currentAuth?.is_local_owner === true && !isMobile && connected}
               working={countWorkTime} />
           </ToastBoundary>
           <NotificationCenter />

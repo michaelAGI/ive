@@ -18,6 +18,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import ErrorBoundary from './components/ErrorBoundary'
 import App from './App'
+import DesktopStart from './components/onboarding/DesktopStart'
 import './index.css'
 
 // Register the PWA service worker. Only in production (Vite dev server
@@ -33,7 +34,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <DesktopStart><App /></DesktopStart>
     </ErrorBoundary>
   </React.StrictMode>
 )
