@@ -4,10 +4,17 @@ function getContext() {
   if (!audioCtx || audioCtx.state === 'closed') {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)()
   }
-  if (audioCtx.state === 'suspended') {
-    audioCtx.resume()
+  if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+    audioCtx.resume().catch(() => { /* retry on the next gesture */ })
   }
   return audioCtx
+}
+
+// Create or resume the shared context inside the gesture, before a later
+// WebSocket event needs it. Never play a preview or request microphone access.
+export function prepareSound() {
+  if (audioCtx?.state === 'running') return
+  try { getContext() } catch { /* audio unavailable */ }
 }
 
 /** Helper: play a sine tone with attack/decay envelope */

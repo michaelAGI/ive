@@ -24,13 +24,6 @@ try {
     storage: { 'ive.experience-mode.v1': { mode: 'dev' },
       'ive.terminal-colors.v1': { name: 'Novel', custom: null },
       'ive.operator-desk': { activeWorkspaceId: 'w', activeSessionId: 's', openTabs: ['s'], showHome: false } },
-    // The DOM renderer exposes the actual foreground and background of each cell.
-    initScript: () => {
-      const getContext = HTMLCanvasElement.prototype.getContext
-      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
-        return type.includes('webgl') ? null : getContext.call(this, type, ...args)
-      }
-    },
   })
   const p = f.page
   await p.goto('http://ive-guide.test/#session-s')

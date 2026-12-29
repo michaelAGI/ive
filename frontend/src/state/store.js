@@ -1511,7 +1511,7 @@ const useStore = create((set, get) => ({
       )
       return true
     }
-    // Fonts first: the GPU renderer re-measures its cells once the terminal
+    // Fonts first: xterm re-measures its cells once the terminal
     // font is ready, and the PTY must start with those final dimensions.
     const fontsReady = Promise.race([globalThis.document?.fonts?.ready || Promise.resolve(), new Promise((r) => setTimeout(r, 500))])
     // Also when no terminal is mounted yet: addSession() starts the PTY right

@@ -6,7 +6,8 @@ import { startedSessions, lastOutputAt } from '../lib/terminalWriters'
 import { detectPlan, detectPlanFile, clearPromptBuffer } from '../lib/outputParser'
 import { api } from '../lib/api'
 import { answerOrSay, approvePlanAutomatically } from '../lib/planAnswer'
-import { SOUNDS } from '../lib/sounds'
+import { SOUNDS, prepareSound } from '../lib/sounds'
+import { finishedSessionWork } from '../lib/sessionCompletion'
 import { hasBadThinkingSignatureError } from '../lib/sessionRuntime'
 import { attentionDetails, handleAttentionEvent } from '../lib/sessionAttention'
 import { isHelperSession } from '../lib/visibleSessions'
@@ -22,7 +23,6 @@ import { handleMoveNotice } from '../lib/terminalMoves'
 
 const badThinkingSignatureHandled = new Set()
 
-/** Play the sound for this trigger if enabled in settings. */
 // One live-apply restart can change perms, model and effort at once and
 // sends an "applied" event per field; the terminal re-syncs only once.
 const lastProcessReplaced = new Map()
@@ -40,6 +40,10 @@ function maybePling(trigger) {
   if (fn) fn(s.soundVolume / 100)
 }
 
+function checkCompletion(before, event) {
+  if (finishedSessionWork(before, useStore.getState(), event)) maybePling('soundOnSessionDone')
+}
+
 function requestSessionMessageRefresh(sessionId, reason) {
   if (!sessionId) return
   window.dispatchEvent(new CustomEvent('cc-session-messages-refresh', {
@@ -50,6 +54,19 @@ function requestSessionMessageRefresh(sessionId, reason) {
 export default function useWebSocket() {
   // Initialize multiplayer identity once on mount
   useEffect(() => { useStore.getState().initIdentity() }, [])
+
+  // WebKit can require a user gesture before an asynchronous sound can play.
+  useEffect(() => {
+    const prepare = () => {
+      if (useStore.getState().soundEnabled) prepareSound()
+    }
+    window.addEventListener('keydown', prepare, true)
+    window.addEventListener('pointerup', prepare, true)
+    return () => {
+      window.removeEventListener('keydown', prepare, true)
+      window.removeEventListener('pointerup', prepare, true)
+    }
+  }, [])
 
   // Broadcast active session changes as presence updates
   useEffect(() => {
@@ -510,8 +527,7 @@ export default function useWebSocket() {
             if (typeof exitStore.setSessionAgentState === 'function') {
               exitStore.setSessionAgentState(sid, 'idle')
             }
-            // "Session done" is an agent finishing; a shell closing is not news.
-            if (exitStore.activeSessionId !== sid && exitStore.sessions[sid]?.cli_type !== 'shell') maybePling('soundOnSessionDone')
+            checkCompletion(exitStore, data)
             break
           }
 
@@ -557,6 +573,7 @@ export default function useWebSocket() {
               store.setSessionStarted?.(sid, !!data.pty_alive)
             }
             store.setSessionStatus(sid, data.status, extra)
+            checkCompletion(store, data)
             break
           }
 
@@ -654,8 +671,8 @@ export default function useWebSocket() {
             // The oversight nudge into Commander is now posted server-side
             // (see hooks._nudge_commander_for_idle_worker) so it lands
             // exactly once per worker idle regardless of how many WS
-            // clients are connected. Here we only handle the user-facing
-            // notification + sound.
+            // clients are connected. Sound follows the live transition to
+            // Done, independently of whether we need a background notice.
             requestSessionMessageRefresh(sid, 'session_idle')
             const store = useStore.getState()
             const sess = store.sessions[sid]
@@ -672,7 +689,6 @@ export default function useWebSocket() {
             )
 
             if (store.activeSessionId !== sid) {
-              maybePling('soundOnSessionDone')
               if (oversight === 'approve_all' || (oversight === 'approve_plans' && !hasCommander)) {
                 store.addNotification({
                   sessionId: sid,
@@ -743,6 +759,7 @@ export default function useWebSocket() {
               requestSessionMessageRefresh(sid, 'session_idle_state')
               store.setSessionPlanWaiting(sid, false)
               store.setSessionStatus(sid, 'idle', { pty_alive: true })
+              checkCompletion(store, data)
               // Claude finished naturally — clear force-message combine history
               if (store.forceHistory[sid]) store.setForceHistory(sid, null)
             }

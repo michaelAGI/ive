@@ -40,6 +40,13 @@ try {
     try {
       const { page } = f
       await page.locator('[data-sidebar-new-chat]').waitFor()
+      // Session setup after a quick terminal reuses its start folder.
+      await page.route('**/api/quick-start/workspace', async (route) => {
+        assert.equal(route.request().method(), 'POST')
+        const quick = f.data.workspaces.find(w => w.is_quick)
+        assert.equal(quick?.path, '/isolated/ive-tour')
+        await route.fulfill({ json: quick })
+      })
       await page.route('**/api/sessions/quick', async (route) => {
         const body = route.request().postDataJSON()
         f.writes.push({ method: 'POST', path: '/sessions/quick', body })

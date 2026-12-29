@@ -1,6 +1,6 @@
 {
   "name": "ive-frontend",
-  "version": "1.0.50",
+  "version": "1.0.51",
   "private": true,
   "type": "module",
   "description": "IVE frontend \u2014 React + Vite + xterm.js UI for the Integrated Vibecoding Environment",
@@ -55,7 +55,6 @@
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",
     "@xterm/addon-fit": "^0.10.0",
-    "@xterm/addon-webgl": "^0.18.0",
     "@xterm/xterm": "^5.5.0",
     "lucide-react": "^1.7.0",
     "mermaid": "^11.14.0",

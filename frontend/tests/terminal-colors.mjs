@@ -56,8 +56,7 @@ try {
       accent: accent || actual.accent, link: accent || actual.accent, focus: accent || actual.accent,
       bodyMatches: true, sidebarMatches: true, headerMatches: true, panelMatches: true })
   }
-  // Ask the renderer via the terminal protocol. This also covers WebGL, where
-  // foreground and ANSI colors are painted into a canvas without styled spans.
+  // Verify the live palette via the terminal protocol.
   async function verifyRenderer(code, color) {
     const start = f.data.pty.length
     f.controls.emit({ type: 'output', session_id: 's', data: '\x1b]' + code + ';?\x07' })

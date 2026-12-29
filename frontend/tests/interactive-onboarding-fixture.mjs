@@ -192,7 +192,7 @@ export async function createTourFixture(browser, options = {}) {
   context.on('close', () => { closed = true; controls.releaseArchives(); controls.releaseDeletes(); controls.releaseWorkspaceDeletes(); for (const timer of timers) clearTimeout(timer); timers.clear(); sockets.clear() })
   await context.addInitScript(({ theme, storage, blockNativeConfirm }) => {
     localStorage.setItem('cc-pwa-install-dismissed-v1', '1')
-    localStorage.setItem('cc-soundEnabled', '0')
+    localStorage.setItem('cc-soundEnabled', storage['cc-soundEnabled'] ?? '0')
     if (!localStorage.getItem('ive-theme.v2')) localStorage.setItem('ive-theme.v2', theme)
     if (blockNativeConfirm) {
       // Match a native WebView with no JavaScript confirmation handler.

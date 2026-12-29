@@ -4,7 +4,6 @@ import { changePermissionMode } from '../../lib/permissionMode'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebglAddon } from '@xterm/addon-webgl'
 import { X, RotateCcw, MessageSquareQuote, Copy, Clipboard, Mic, MicOff, Send, Shield, ShieldAlert, Clock, AlertCircle, Search, Palette } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import useStore from '../../state/store'
@@ -28,33 +27,6 @@ import { applyStickyCtrl, clampPhoneFont, readPhoneFont, writePhoneFont } from '
 import { isShown, mayTakeKeyboard } from '../../lib/sessionInputFocus'
 import { canRestoreTerminalFocus } from '../../lib/gridFocus'
 import { imagesFromPaste, pastedImages, PASTE_IMAGE_FAILED } from '../../lib/clipboardImages'
-
-// GPU rendering for terminals. Browsers cap live WebGL contexts (about 16 in
-// Chromium/WebKit), so only the first few terminals get one; the rest and any
-// terminal whose context is lost fall back to the regular DOM renderer.
-const MAX_WEBGL_TERMINALS = 8
-let webglTerminals = 0
-function attachWebgl(term) {
-  if (webglTerminals >= MAX_WEBGL_TERMINALS) return () => {}
-  let addon
-  try {
-    addon = new WebglAddon()
-    term.loadAddon(addon)
-  } catch {
-    try { addon?.dispose() } catch { /* already gone */ }
-    return () => {}
-  }
-  webglTerminals += 1
-  let released = false
-  const release = () => {
-    if (released) return
-    released = true
-    webglTerminals -= 1
-    try { addon.dispose() } catch { /* terminal already disposed */ }
-  }
-  addon.onContextLoss(release)
-  return release
-}
 
 // ── Message-start markers ────────────────────────────────────────────────
 // Lines that begin a chat "message" in CLI TUIs. Detection is purely visual:
@@ -125,6 +97,21 @@ const FLOOR_ROWS = 6
 const RESIZE_DEBOUNCE_MS = 200
 // Output flush interval for terminals that are visible but not focused.
 const BACKGROUND_WRITE_MS = 100
+// A font change makes the DOM renderer measure every distinct character.
+// Spread background tile resizes over frames so eight terminals do not all
+// force layout together. Placement changes and the focused pane stay immediate.
+const tileResizes = new Set()
+let tileFrame = null
+function flushTileResizes() {
+  try {
+    for (const resize of [...tileResizes].slice(0, 2)) {
+      if (tileResizes.delete(resize)) resize()
+    }
+  } finally {
+    tileFrame = tileResizes.size ? requestAnimationFrame(flushTileResizes) : null
+  }
+}
+
 // Phone (App.jsx passes `phone` below 768px): the terminal is the Session
 // level of the phone, shown full screen. Its columns come from the width at
 // the font the user picked (pinch or A− A+, remembered), not from the 80
@@ -405,8 +392,10 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
 
     const fit = new FitAddon()
     term.loadAddon(fit)
+    // Use xterm's DOM renderer in every placement. WebGL shares a glyph
+    // atlas across panes. Losing its pixels without losing the GL context
+    // leaves holes in every pane, even after a full term.refresh().
     term.open(el)
-    const releaseWebgl = attachWebgl(term)
     termRef.current = term
     // ── Jump to previous/next "message start" in scrollback ────────────────
     // Scans the active xterm buffer (scrollback + viewport) for lines whose
@@ -1175,9 +1164,21 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
 
     // Resize — debounced, skips rapid intermediate sizes
     let resizeTimer = null
+    const cancelResize = () => {
+      clearTimeout(resizeTimer)
+      tileResizes.delete(doResize)
+    }
     const sendResize = () => {
-      if (resizeTimer) clearTimeout(resizeTimer)
-      resizeTimer = setTimeout(doResize, RESIZE_DEBOUNCE_MS)
+      cancelResize()
+      resizeTimer = setTimeout(() => {
+        if (!overviewPreviewRef.current || phoneRef.current || useStore.getState().activeSessionId === sessionId
+          || !lastFit || lastFit.box === boxKey()) {
+          doResize()
+          return
+        }
+        tileResizes.add(doResize)
+        if (tileFrame === null) tileFrame = requestAnimationFrame(flushTileResizes)
+      }, RESIZE_DEBOUNCE_MS)
     }
 
     // Every layout/focus source shares the same debounce.
@@ -1398,7 +1399,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       gestureHost.removeEventListener('touchcancel', touchCancel, { capture: true })
     }
     // Reparenting resets DOM scroll offsets. xterm also pauses its renderer
-    // while parked, so a resize may not reach the canvas until its next render.
+    // while parked, so a resize may not reach the screen until its next render.
     // Restore geometry and scroll together before exposing that rendered frame.
     let revealPending = false
     let revealFrame = null
@@ -1453,7 +1454,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
     }
     applyLevelRef.current = () => {
       if (!isShown(wrapper)) return
-      if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = null }
+      cancelResize()
       if (revealFrame !== null) cancelAnimationFrame(revealFrame)
       revealFrame = null
       revealPending = true
@@ -1704,7 +1705,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       return () => {
         cancelled = true
         clearTimeout(readOnlyTimer)
-        if (resizeTimer) clearTimeout(resizeTimer)
+        cancelResize()
         if (writeRaf) cancelAnimationFrame(writeRaf)
         if (writeTimer) clearTimeout(writeTimer)
         clearInterval(safetyNetTimer)
@@ -1728,7 +1729,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
         el.removeEventListener('paste', pasteHandler, { capture: true })
         el.removeEventListener('contextmenu', contextMenuHandler, { capture: true })
         removePhoneGestures()
-        releaseWebgl(); term.dispose()
+        term.dispose()
       }
     }
 
@@ -1784,7 +1785,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
 
       return () => {
         if (retryTimer) clearTimeout(retryTimer)
-        if (resizeTimer) clearTimeout(resizeTimer)
+        cancelResize()
         if (writeRaf) cancelAnimationFrame(writeRaf)
         if (writeTimer) clearTimeout(writeTimer)
         clearInterval(safetyNetTimer)
@@ -1808,7 +1809,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
         el.removeEventListener('paste', pasteHandler, { capture: true })
         el.removeEventListener('contextmenu', contextMenuHandler, { capture: true })
         removePhoneGestures()
-        releaseWebgl(); term.dispose()
+        term.dispose()
       }
     }
 
@@ -1826,7 +1827,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
 
     return () => {
       clearTimeout(remountTimer)
-      if (resizeTimer) clearTimeout(resizeTimer)
+      cancelResize()
       if (writeRaf) cancelAnimationFrame(writeRaf)
       if (writeTimer) clearTimeout(writeTimer)
       clearInterval(safetyNetTimer)
@@ -1849,7 +1850,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       el.removeEventListener('paste', pasteHandler, { capture: true })
       el.removeEventListener('contextmenu', contextMenuHandler, { capture: true })
       removePhoneGestures()
-      releaseWebgl(); term.dispose()
+      term.dispose()
     }
   }, [sessionId])
 
