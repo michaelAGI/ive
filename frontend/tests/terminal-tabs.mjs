@@ -66,7 +66,10 @@ try {
       await page.keyboard.type('echo terminal-tabs-check')
       await page.keyboard.press('Enter')
       await until(() => f.data.pty.filter((p) => p.action === 'input').map((p) => p.data).join('').includes('echo terminal-tabs-check'), 'Input reaches the PTY')
-      check(true, `${mode}: focused terminal forwards typed commands to the PTY`)
+      const firstFrames = f.data.pty.filter(p => p.session_id === first)
+      const firstStart = firstFrames.findIndex(p => p.action === 'start_pty')
+      check(firstStart >= 0 && firstFrames.findIndex(p => p.action === 'input') > firstStart,
+        `${mode}: the shell starts before the first keystroke reaches it`)
       const starts = () => f.data.pty.filter((p) => p.action === 'start_pty' && p.session_id === first).length
       const before = starts()
       await page.keyboard.press(`${mod}+t`)
@@ -75,7 +78,7 @@ try {
       await page.locator(`[data-session-view="${second}"] .xterm`).waitFor({ state: 'visible' })
       await page.locator(`[role="tab"][data-tab-id="${first}"]`).click()
       await page.locator(`[data-session-view="${first}"] .xterm`).waitFor({ state: 'visible' })
-      check(starts() === before, `${mode}: switching tabs preserves the first PTY`)
+      check(before === 1 && starts() === before, `${mode}: switching tabs preserves the first PTY`)
       check(await page.getByRole('tab').count() === 2, `${mode}: both terminal tabs remain open`)
 
       // Project selection still opens a direct shell, and agent setup stays available.

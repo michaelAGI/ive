@@ -15,9 +15,10 @@ export const startedSessions = new Set()
 /**
  * Sessions whose start_pty is scheduled but not sent yet (the store waits for
  * layout so the PTY starts at the visible size). Resizes are held back until
- * then, otherwise the backend answers "Session not running".
+ * then. Plain shells also keep typed input with this particular start and
+ * socket so that it cannot arrive too early or leak to a later connection.
  */
-export const pendingPtyStarts = new Set()
+export const pendingPtyStarts = new Map()
 
 /**
  * session_id → Date.now() of the last PTY output frame. Lets a first message

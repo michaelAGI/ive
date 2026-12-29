@@ -363,12 +363,8 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       })
       // Type the annotated file path into terminal
       const targetId = getWritableSessionId()
-      const ws = useStore.getState().ws
-      if (targetId && ws?.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'input', session_id: targetId, data: data.path + ' ' }))
-      } else if (!targetId) {
-        notifyNoWritableTarget()
-      }
+      if (targetId) useStore.getState().sendTerminalInput(targetId, data.path + ' ')
+      else notifyNoWritableTarget()
     } catch (err) {
       console.error('Failed to save annotated image:', err)
     }
@@ -531,11 +527,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       // xterm.js swallows Cmd+key combos (metaKey=true) so they never reach
       // the PTY. Translate to \x15 (Ctrl+U / readline "kill line") manually.
       if (e.key === 'Backspace' && e.metaKey && !e.shiftKey && !e.altKey) {
-        if (useStore.getState().sessions[sessionId]?.read_only) return false
-        const ws = useStore.getState().ws
-        if (ws?.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ action: 'input', session_id: sessionId, data: '\x15' }))
-        }
+        useStore.getState().sendTerminalInput(sessionId, '\x15')
         e.preventDefault()
         return false
       }
@@ -591,13 +583,8 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       // Cmd+Left/Right → readline beginning/end of line.
       // xterm.js swallows metaKey combos, so translate manually.
       if (e.metaKey && !e.shiftKey && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-        if (useStore.getState().sessions[sessionId]?.read_only) return false
-        const ws = useStore.getState().ws
-        if (ws?.readyState === WebSocket.OPEN) {
-          // \x01 = Ctrl+A (beginning-of-line), \x05 = Ctrl+E (end-of-line)
-          const seq = e.key === 'ArrowLeft' ? '\x01' : '\x05'
-          ws.send(JSON.stringify({ action: 'input', session_id: sessionId, data: seq }))
-        }
+        // Ctrl+A (beginning of line) or Ctrl+E (end of line).
+        useStore.getState().sendTerminalInput(sessionId, e.key === 'ArrowLeft' ? '\x01' : '\x05')
         e.preventDefault()
         return false
       }
@@ -773,7 +760,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
     // and then the Session level, kept showing old scrollback (stale lines,
     // blank areas left by earlier screen clears) while new output landed
     // below. For a moment after the change, such a scroll goes straight
-    // back to the live bottom (before it is painted); a wheel ends that.
+    // back to the live bottom. A wheel or scrollbar gesture ends that.
     const atLiveBottom = () => {
       try { const b = term.buffer.active; return b.viewportY >= b.baseY } catch { return true }
     }
@@ -782,10 +769,11 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       keepLiveUntil = performance.now() + 500
       scrollToLiveOutput()
     }
-    el.querySelector('.xterm-viewport')?.addEventListener('scroll', () => {
+    const scrollViewport = el.querySelector('.xterm-viewport')
+    scrollViewport?.addEventListener('scroll', () => {
       if (performance.now() < keepLiveUntil && !atLiveBottom()) { try { term.scrollToBottom() } catch { /* disposed */ } }
     })
-    el.addEventListener('wheel', () => { keepLiveUntil = 0 }, { passive: true, capture: true })
+    scrollViewport?.addEventListener('pointerdown', () => { keepLiveUntil = 0 }, { passive: true })
     // Same for a size change (window resize, side panel): xterm reflows
     // and the wrapper keeps its old scrollTop, which left the Session view a
     // few lines above the live output.
@@ -899,6 +887,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
     // before xterm's mouse-tracking mode swallows it, to scroll the wrapper.
     // The wrapper never scrolls sideways.
     const wheelHandler = (e) => {
+      keepLiveUntil = 0
       if (!wrapper) return
       // No overflow — let xterm handle (scrollback, etc.)
       if (wrapper.scrollHeight <= wrapper.clientHeight + 2) return
@@ -931,12 +920,8 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
         }])
         // Type the file path into terminal so Claude can reference it
         const targetId = getWritableSessionId()
-        const ws = useStore.getState().ws
-        if (targetId && ws?.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ action: 'input', session_id: targetId, data: data.path + ' ' }))
-        } else if (!targetId) {
-          notifyNoWritableTarget()
-        }
+        if (targetId) useStore.getState().sendTerminalInput(targetId, data.path + ' ')
+        else notifyNoWritableTarget()
       } catch (err) {
         console.error('Paste upload failed:', err)
         useStore.getState().addNotification?.({ type: 'error', message: 'Image paste failed' })
@@ -1101,10 +1086,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       const data = applyStickyCtrl(sessionId, raw)
       trackTerminalInput(sessionId, data)
       bumpActivity()
-      const ws = useStore.getState().ws
-      if (ws?.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'input', session_id: sessionId, data }))
-      }
+      useStore.getState().sendTerminalInput(sessionId, data)
     }
     const inputDisp = term.onData(sendInput)
 
@@ -1921,10 +1903,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
       notifyNoWritableTarget()
       return
     }
-    const ws = useStore.getState().ws
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ action: 'input', session_id: targetId, data: paths }))
-    }
+    useStore.getState().sendTerminalInput(targetId, paths)
   }
 
   const closeCtxMenu = () => setCtxMenu(null)
@@ -1945,10 +1924,7 @@ export default function TerminalView({ sessionId, inDrawer = false, slotMode, ov
           closeCtxMenu()
           return
         }
-        const ws = useStore.getState().ws
-        if (ws?.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ action: 'input', session_id: targetId, data: text }))
-        }
+        useStore.getState().sendTerminalInput(targetId, text)
       }
     } catch {}
     closeCtxMenu()

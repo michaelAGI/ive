@@ -76,3 +76,45 @@ test('a socket closing during the layout wait rolls the start back', async () =>
   // A later ensureSessionRunning on a closed socket reports failure too.
   assert.equal(await useStore.getState().ensureSessionRunning('b'), false)
 })
+
+test('typing as a shell opens stays in order and belongs to that shell only', async () => {
+  const ws = new FakeWs()
+  useStore.setState({ ws, sessions: { live: session('live', { cli_type: 'shell', status: 'idle', pty_alive: true }) }, openTabs: ['live'] })
+  const store = useStore.getState()
+  store.addSession(session('new', { cli_type: 'shell', status: 'idle' }))
+  store.sendTerminalInput('new', 'echo early')
+  store.sendTerminalInput('live', 'other')
+  store.sendTerminalInput('new', '\r')
+  assert.deepEqual(ws.sent, [{ action: 'input', session_id: 'live', data: 'other' }])
+  store.setActiveSession('live', { autoStart: false })
+  await store.ensureSessionRunning('new')
+  store.sendTerminalInput('new', 'next')
+  assert.deepEqual(ws.sent.slice(1).map(m => [m.action, m.session_id, m.data]), [
+    ['start_pty', 'new', undefined],
+    ['input', 'new', 'echo early'],
+    ['input', 'new', '\r'],
+    ['input', 'new', 'next'],
+  ])
+})
+
+test('queued keystrokes never cross a connection, closed tab, stop or revoked write access', async () => {
+  const ids = ['reconnect', 'closed', 'stopped', 'readonly', 'deleted']
+  const first = new FakeWs(), current = new FakeWs()
+  const sessions = Object.fromEntries(ids.map(id => [id, session(id, { cli_type: 'shell', status: 'idle' })]))
+  useStore.setState({ ws: first, sessions, openTabs: ids })
+  const store = useStore.getState()
+  const pending = ids.map(id => {
+    const ready = store.restartSession(id)
+    store.sendTerminalInput(id, 'do not replay\r')
+    if (id === 'reconnect') useStore.setState({ ws: current })
+    return ready
+  })
+  store.closeTab('closed')
+  store.openSession('closed', { autoStart: false })
+  store.stopSession('stopped')
+  useStore.setState({ sessions: { ...sessions, readonly: { ...sessions.readonly, read_only: true } } })
+  store.removeSession('deleted')
+  await Promise.all(pending)
+  assert.ok(![...first.sent, ...current.sent].some(m => m.action === 'input'))
+  assert.ok(!current.sent.some(m => m.action === 'start_pty' && m.session_id === 'stopped'))
+})

@@ -9,6 +9,7 @@ import { getSessionLevelTarget, isMobileViewport } from '../lib/focusableSession
 import { notificationSessionId, reconcileGridAssignments, reconcileSessionReferences } from '../lib/operatorDesk'
 import { readSidebarVisibility, persistSidebarVisibility } from '../lib/sidebarPreference'
 import { normalizeNeedsYouMode } from '../lib/needsYou'
+import { isShellSession } from '../lib/sessionStatus'
 import { isHelperSession } from '../lib/visibleSessions'
 import { beginReplyWait, hasNewReply } from '../lib/replyPending'
 import { touchSession, staleSessionSnapshot, acceptSessionSnapshot } from '../lib/sessionSnapshots'
@@ -1017,12 +1018,16 @@ const useStore = create((set, get) => ({
     }))
 
     if (opts.autoStart !== false && !session.is_external) {
-      setTimeout(() => {
+      const start = () => {
         const current = get()
         if (current.openTabs.includes(session.id) && current.sessions[session.id] && !current.sessions[session.id].archived && !current.sessions[session.id].is_external && current.sessions[session.id].status !== 'exited') {
           get().ensureSessionRunning(session.id).catch(() => {})
         }
-      }, 0)
+      }
+      // A new shell can receive focus and a paste before the next timer.
+      // Register its start now. The actual start still waits for layout.
+      if (isShellSession(session)) start()
+      else setTimeout(start, 0)
     }
   },
 
@@ -1127,6 +1132,9 @@ const useStore = create((set, get) => ({
 
   closeTab: (id) =>
     set((s) => {
+      // Even if this tab is reopened during layout, discard the old input.
+      const pending = pendingPtyStarts.get(id)
+      if (pending) pending.input.length = 0
       const tabs = s.openTabs.filter((t) => t !== id)
       const focusRequest = s.terminalFocusRequest?.id === id ? null : s.terminalFocusRequest
       if (s.activeSessionId !== id) return { openTabs: tabs, terminalFocusRequest: focusRequest }
@@ -1465,7 +1473,21 @@ const useStore = create((set, get) => ({
     return { peers: rest }
   }),
 
+  sendTerminalInput: (sessionId, data) => {
+    const { ws, sessions } = get()
+    const session = sessions[sessionId]
+    if (!session || session.read_only || ws?.readyState !== WebSocket.OPEN) return
+    const pending = pendingPtyStarts.get(sessionId)
+    if (pending) {
+      if (pending.ws === ws && !pending.cancelled) pending.input.push(data)
+      return
+    }
+    ws.send(JSON.stringify({ action: 'input', session_id: sessionId, data }))
+  },
+
   stopSession: (sessionId) => {
+    const pending = pendingPtyStarts.get(sessionId)
+    if (pending) pending.cancelled = true
     const { ws } = get()
     if (!ws || ws.readyState !== WebSocket.OPEN) return
     ws.send(JSON.stringify({ action: 'stop', session_id: sessionId }))
@@ -1485,19 +1507,26 @@ const useStore = create((set, get) => ({
     const ctrl = terminalControls.get(sessionId)
     if (ctrl?.clear) ctrl.clear()
     startedSessions.add(sessionId)
-    pendingPtyStarts.add(sessionId)
+    const shell = isShellSession(get().sessions[sessionId]) ? { ws, input: [] } : null
+    pendingPtyStarts.set(sessionId, shell)
     const sendStart = () => {
       pendingPtyStarts.delete(sessionId)
-      const liveWs = get().ws
-      if (!liveWs || liveWs.readyState !== WebSocket.OPEN) {
-        // The socket closed while we waited for layout: nothing was started,
-        // so nothing may claim it was. The reconnect path restarts it.
+      const { ws: liveWs, sessions, openTabs } = get()
+      const session = sessions[sessionId]
+      if (!liveWs || liveWs.readyState !== WebSocket.OPEN ||
+          (shell && (shell.cancelled || !isShellSession(session) || session.archived || session.read_only || session.is_external))) {
+        // Nothing was started. Allow a later start on a live connection.
         startedSessions.delete(sessionId)
         return false
       }
       const live = terminalControls.get(sessionId)
       const size = live?.fitNow?.() || live?.getSize?.() || { cols: 120, rows: 40 }
       liveWs.send(JSON.stringify({ action: 'start_pty', session_id: sessionId, cols: size.cols, rows: size.rows }))
+      // The server processes frames in order. Flush before the next key,
+      // only to the same shell on the same connection, never on reconnect.
+      if (shell?.ws === liveWs && openTabs.includes(sessionId)) {
+        for (const data of shell.input) liveWs.send(JSON.stringify({ action: 'input', session_id: sessionId, data }))
+      }
       // Only now is the PTY really on its way. Marking it alive earlier let
       // ensureSessionRunning take its pty_alive shortcut and send input
       // before start_pty, which the backend drops ("Session not running").
@@ -1520,7 +1549,7 @@ const useStore = create((set, get) => ({
     const settled = fontsReady.then(afterLayout)
 
     // Resolves true once start_pty is sent and the TUI had time to boot,
-    // false when the socket closed before start_pty could be sent.
+    // false if the start was cancelled or the socket closed before then.
     const ready = settled.then(sendStart)
       .then((ok) => ok ? new Promise((resolve) => setTimeout(() => resolve(true), PTY_BOOT_DELAY_MS)) : false)
       .finally(() => sessionStartPromises.delete(sessionId))

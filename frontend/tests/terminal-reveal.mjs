@@ -178,11 +178,14 @@ try {
     check(`${name}: page does not scroll`, samples.every(s => s.rootScroll === 0))
   }
   // A reader's scrollback position survives closing and reopening at the
-  // same size. The test scrolls the actual viewport, not an implementation hook.
-  await page.evaluate(() => {
-    const viewport = document.querySelector('[data-terminal-slot="s0"] .xterm-viewport')
-    viewport.scrollTop = Math.max(0, viewport.scrollTop - 180)
-  })
+  // same size. Exercise the wheel so this is recognized as reader input
+  // even during the short grace period for layout-induced scroll events.
+  await page.locator('[data-terminal-slot="s0"] .xterm-screen').hover()
+  await page.mouse.wheel(0, -180)
+  await page.waitForFunction(() => {
+    const v = document.querySelector('[data-terminal-slot="s0"] .xterm-viewport')
+    return v.scrollTop + v.clientHeight < v.scrollHeight - 1
+  }, undefined, { timeout: 3000 })
   await page.waitForTimeout(150)
   const history = await page.evaluate(async () => (await import('/src/lib/terminalWriters.js')).terminalControls.get('s0').getViewport())
   check('history: fixture is scrolled back', history.viewportY < history.baseY)
