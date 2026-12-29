@@ -26,3 +26,14 @@ export function finishedSessionWork(before, after, event) {
   const current = after.sessions[id]
   return isVisibleSession(current) && getSessionDisplayStatus(current, after.sessionStarted).state === 'done'
 }
+
+// GET /sessions can see the finished turn before the next socket sample.
+// Check what the store actually accepted, after its stale-response guards.
+// A snapshot spanning a reconnect is a new baseline, never a notification.
+export function completionsOnRefresh(socket, before, after) {
+  if (!socket || socket !== before.ws || socket !== after.ws || !after.sessionStateSynced) return []
+  return Object.values(after.sessions).filter(row => row !== before.sessions[row.id] &&
+    finishedSessionWork(before, after, {
+      type: 'status', session_id: row.id, status: row.status, terminal_activity: row.terminal_activity,
+    }))
+}

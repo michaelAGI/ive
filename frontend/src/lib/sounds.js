@@ -107,3 +107,7 @@ export const SOUNDS = {
   soundOnPlanReady: playPlanReady,
   soundOnInputNeeded: playInputNeeded,
 }
+
+export function playIfEnabled(settings, trigger) {
+  if (settings.soundEnabled && settings[trigger]) SOUNDS[trigger]?.(settings.soundVolume / 100)
+}

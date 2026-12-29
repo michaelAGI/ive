@@ -104,11 +104,18 @@ async function checkBoard(sounds, expected) {
     send('t6', { type: 'session_state', state: 'idle', interrupted: true })
     assert.deepEqual(await flush('quiet'), [])
 
+    // Let GET /sessions see the idle shell before its next live status frame.
+    // The following frame must neither suppress the sound nor replay it.
+    activity('t0', 'working')
+    await p.waitForFunction(() => window.notes.length >= 3, undefined, { timeout: 12000 })
+    activity('t0', 'idle')
+    assert.deepEqual(await flush('poll-first'), chime)
+
     const audio = await p.evaluate(async () => {
       const samples = (await window.offline.startRendering()).getChannelData(0)
       return Math.max(...samples.map(Math.abs))
     })
-    assert(audio > 0.35 && audio < 0.45, 'five 40% chimes rendered in the same offline time slot')
+    assert(audio > 0.46 && audio < 0.50, 'six 40% chimes rendered in the same offline time slot')
     const from = f.data.pty.length
     const original = await screen.elementHandle()
     for (const id of ids) write(id, id + ' Abend ÄÖÜß\r\n\x1b[1mTest 123\x1b[0m\r\n\x1b[34mLink\x1b[0m')

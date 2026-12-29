@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { finishedSessionWork } from '../src/lib/sessionCompletion.js'
+import { completionsOnRefresh, finishedSessionWork } from '../src/lib/sessionCompletion.js'
 
 const shell = { id: 's', cli_type: 'shell', pty_alive: true, terminal_activity: 'working', status: 'running' }
 const agent = { id: 's', cli_type: 'codex', pty_alive: true, agentState: 'working', status: 'running' }
@@ -45,6 +45,24 @@ test('a completed agent turn can arrive by hook, screen, transcript or status, w
     assert.equal(finished({ ...agent, ...done }, done, event), false)
   }
   assert.equal(finished(agent, { status: 'exited', pty_alive: false }, exit), true)
+})
+
+test('the first of polling and live status wins, independently for each terminal on the same connection', () => {
+  const ws = {}
+  const before = { ws, sessionStateSynced: true, sessions: { s: shell, a: { ...agent, id: 'a' } } }
+  const after = { ...before, sessions: { s: { ...shell, ...terminalDone }, a: { ...before.sessions.a, ...done } } }
+  const idleEvent = { ...status, session_id: 's', terminal_activity: 'idle' }
+  assert.deepEqual(completionsOnRefresh(ws, before, after).map(s => s.id), ['s', 'a'])
+  assert.equal(finishedSessionWork(after, after, idleEvent), false)
+  const shellAlreadyIdle = { ...before, sessions: { ...before.sessions, s: after.sessions.s } }
+  assert.equal(finishedSessionWork(before, shellAlreadyIdle, idleEvent), true)
+  assert.deepEqual(completionsOnRefresh(ws, shellAlreadyIdle, after).map(s => s.id), ['a'])
+  assert.deepEqual(completionsOnRefresh(ws, after, after), [])
+  assert.deepEqual(completionsOnRefresh(null, before, after), [])
+  assert.deepEqual(completionsOnRefresh({}, before, after), [])
+  assert.deepEqual(completionsOnRefresh(ws, before, { ...after, sessionStateSynced: false }), [])
+  assert.deepEqual(completionsOnRefresh(ws, { ...before, sessionStateSynced: false }, after), [])
+  assert.deepEqual(completionsOnRefresh(ws, before, { ...after, sessions: {} }), [])
 })
 
 test('interruption, replay, failures and non-user sessions are not successful completions', () => {

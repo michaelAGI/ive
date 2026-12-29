@@ -3,6 +3,8 @@ import useStore, { attentionStamp } from '../state/store'
 import { api, request } from '../lib/api'
 import { detectTerminalAttention } from '../lib/sessionAttention'
 import { staleSessionSnapshot } from '../lib/sessionSnapshots'
+import { completionsOnRefresh } from '../lib/sessionCompletion'
+import { playIfEnabled } from '../lib/sounds'
 
 export default function useSessionAttention() {
   useEffect(() => {
@@ -10,14 +12,19 @@ export default function useSessionAttention() {
     async function refresh() {
       controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 12000)
-      const versions = Object.fromEntries(Object.values(useStore.getState().sessions).map((s) => [s.id, attentionStamp(s)]))
+      const state = useStore.getState()
+      const socket = state.sessionStateSynced ? state.ws : null
+      const versions = Object.fromEntries(Object.values(state.sessions).map((s) => [s.id, attentionStamp(s)]))
       try {
         const sessions = await api.getSessions(undefined, { signal: controller.signal })
         if (stopped || !Array.isArray(sessions)) return
         // Status and attention describe the same backend snapshot. Apply them
         // together with the same race guards used at reconnect; polling only
         // attention used to leave missed lifecycle events stuck indefinitely.
-        useStore.getState().resyncSessions(sessions, { knownSessionIdsAtRequest: Object.keys(versions) })
+        const before = useStore.getState()
+        before.resyncSessions(sessions, { knownSessionIdsAtRequest: Object.keys(versions) })
+        const after = useStore.getState()
+        completionsOnRefresh(socket, before, after).forEach(() => playIfEnabled(after, 'soundOnSessionDone'))
         // Older servers lack attention data: read their current terminal as a
         // compatibility fallback, without overriding newer state meanwhile.
         const queue = sessions.filter(session => !Object.hasOwn(session, 'attention'))

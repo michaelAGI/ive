@@ -6,7 +6,7 @@ import { startedSessions, lastOutputAt } from '../lib/terminalWriters'
 import { detectPlan, detectPlanFile, clearPromptBuffer } from '../lib/outputParser'
 import { api } from '../lib/api'
 import { answerOrSay, approvePlanAutomatically } from '../lib/planAnswer'
-import { SOUNDS, prepareSound } from '../lib/sounds'
+import { playIfEnabled, prepareSound } from '../lib/sounds'
 import { finishedSessionWork } from '../lib/sessionCompletion'
 import { hasBadThinkingSignatureError } from '../lib/sessionRuntime'
 import { attentionDetails, handleAttentionEvent } from '../lib/sessionAttention'
@@ -34,10 +34,7 @@ function dispatchLiveApplyReplaced(sessionId, detail) {
 }
 
 function maybePling(trigger) {
-  const s = useStore.getState()
-  if (!s.soundEnabled || !s[trigger]) return
-  const fn = SOUNDS[trigger]
-  if (fn) fn(s.soundVolume / 100)
+  playIfEnabled(useStore.getState(), trigger)
 }
 
 function checkCompletion(before, event) {
