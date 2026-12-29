@@ -195,7 +195,14 @@ try {
   // A viewer (another client owns the PTY size) keeps the owner's cols×rows
   // and scales its font down to the tile; nothing scrolls sideways.
   await sampleSwitch(page, s => s.getState().goBoard())
-  const boardSize = await page.evaluate(async () => (await import('/src/lib/terminalWriters.js')).terminalControls.get('s0').getSize())
+  // The DOM renderer measures fractional glyph widths. The full view fits
+  // 13px, but a narrower tile may need a smaller font to fit 80 columns.
+  check('the expanded terminal uses the base font', report.expand.at(-1)?.font === 13)
+  const boardSize = await page.evaluate(async () => {
+    const control = (await import('/src/lib/terminalWriters.js')).terminalControls.get('s0')
+    return { ...control.getSize(), font: control.getFontSize() }
+  })
+  check('the tile fits 80 columns above the font floor', boardSize.cols >= 80 && boardSize.font >= 9 && boardSize.font <= 13)
   const viewerFrom = pty.length
   const asViewer = async (cols, rows) => {
     await page.evaluate(({ cols, rows }) => window.dispatchEvent(new CustomEvent('cc-terminal-geometry', {
@@ -255,7 +262,7 @@ try {
   await page.waitForTimeout(700)
   const owner = await viewerState()
   const taken = pty.filter(m => m.id === 's0').at(-1)
-  check('size released: back to the size of the tile at the base font', owner.cols === boardSize.cols && owner.rows === boardSize.rows && owner.font === 13 && owner.insideRight && owner.insideBottom, `${owner.cols}x${owner.rows} at ${owner.font}px, tile ${boardSize.cols}x${boardSize.rows}`)
+  check('size released: back to the original tile size and font', owner.cols === boardSize.cols && owner.rows === boardSize.rows && owner.font === boardSize.font && owner.insideRight && owner.insideBottom, `${owner.cols}x${owner.rows} at ${owner.font}px, tile ${boardSize.cols}x${boardSize.rows} at ${boardSize.font}px`)
   check('size released: the PTY is resized to it', taken?.action === 'resize' && taken.cols === owner.cols && taken.rows === owner.rows, `${taken?.action} ${taken?.cols}x${taken?.rows}`)
   check('no duplicate PTY starts', pty.filter(m => m.action === 'start_pty' && m.id === 's0').length === 1)
   check('no page errors', errors.length === 0, errors.join(' | '))
